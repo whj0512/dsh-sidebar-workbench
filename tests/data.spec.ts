@@ -21,10 +21,8 @@ it('A21/A23 ignores cwd prefixes and keeps delayed project results with the init
   expect(workspaceFor(list.getSnapshot(), '/project/a/child')).toBeUndefined()
   list.set({ ...list.getSnapshot(), items: [{ ...workspace('a', 's1'), title: 'Renamed' }, workspace('b', 's2')] })
   expect(data.source('s1').getSnapshot().workspace?.title).toBe('Renamed')
-  const r = data.start('s1', 'model', ['OnePedal'], 'success')[0]!
   list.set({ ...list.getSnapshot(), items: [workspace('b', 's2')] })
   expect(data.source('s1').getSnapshot().phase).toBe('removed')
-  expect(data.executor.get(r.id).request.binding.root).toBe('demo:/a')
   data.dispose()
 })
 

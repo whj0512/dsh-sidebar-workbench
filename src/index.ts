@@ -21,6 +21,7 @@ import { ModelCommitQueue, ModelingService } from './host/modeling-service.ts'
 import { DshModelingRuntime } from './host/modeling-runtime.ts'
 import { languageServiceUrlsSchema } from './shared/model-editor.ts'
 import { converterUrlSchema, defaultConverterUrl } from './host/model-editor-converter.ts'
+import { batchRecordSchema } from './shared/testcase-api.ts'
 
 export const inject = ['workspaceRegistry', 'storageDomain', 'typert', 'remoteAccess']
 declare module '@deepseek-ai/cordis' { interface Context { workbenchProjects: WorkbenchProjects } }
@@ -70,7 +71,7 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
   const { itemization: executionOptions, modelEditor, ...resourceOptions } = options
   const limits = resolveProjectConfig(resourceOptions), execution = executionOptions ?? itemizationConfigSchema.parse({})
   const domain = await ctx.storageDomain.open({ name: 'sidebar_workbench', version: 1, tables: { bindings: { valueSchema: bindingSchema }, runs: { valueSchema: durableRunSchema },
-    itemizations: { valueSchema: itemizationRunSchema }, modeling: { valueSchema: modelingRunSchema } } })
+    itemizations: { valueSchema: itemizationRunSchema }, modeling: { valueSchema: modelingRunSchema }, modeling_batches: { valueSchema: batchRecordSchema } } })
   ctx.effect(() => () => domain.close(), 'workbench: storage lifetime')
   const table = domain.table('bindings')
   const runTable = domain.table('runs')
@@ -96,8 +97,11 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
   await service.recover()
   ctx.effect(() => () => service.close(), 'workbench: itemization lifetime')
   const modelingTable = domain.table('modeling')
+  const batches = domain.table('modeling_batches')
   models = new ModelingService(projects, { list: () => [...modelingTable.entries()].map(([, value]) => value), put: run => modelingTable.put(run.id, run) },
-    execution, limits, commits, error => ctx.logger.warn(`Workbench modeling: ${error instanceof Error ? error.message : 'unknown failure'}`), modelEditor?.converterBaseUrl, modelEditor?.languageServiceUrls)
+    execution, limits, commits, error => ctx.logger.warn(`Workbench modeling: ${error instanceof Error ? error.message : 'unknown failure'}`),
+    modelEditor?.converterBaseUrl, modelEditor?.languageServiceUrls,
+    { list: () => [...batches.entries()].map(([, value]) => value), put: batch => batches.put(batch.id, batch) })
   const modelService = models
   await modelService.recover()
   ctx.effect(() => () => modelService.close(), 'workbench: modeling lifetime')

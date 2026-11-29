@@ -84,6 +84,31 @@ const markers = (text: string) => [...text.matchAll(codeOrComment)]
   .filter(match => match[0].startsWith('/') && /requirement_ids?\s*:/i.test(match[0]))
   .map(match => match[0].trim())
 
+/** Older Statechart artifacts separate ActionItem fields with JSON-style commas. */
+export function normalizeStatechartActions(text: string): string {
+  const masked = text.replace(codeOrComment, part => {
+    if (part.startsWith('/')) return part.replace(/[^\r\n]/g, ' ')
+    return part[0] + part.slice(1, -1).replace(/[^\r\n]/g, ' ') + part.at(-1)
+  })
+  const quoted = String.raw`(?:"\s*"|'\s*')`
+  const fields = [
+    String.raw`pre_think\s*:\s*[+-]?\d+`,
+    String.raw`post_think\s*:\s*[+-]?\d+`,
+    String.raw`express\s*:\s*${quoted}`,
+    String.raw`type\s*:\s*${quoted}`,
+  ]
+  const action = new RegExp(String.raw`\{\s*${fields.join(String.raw`\s*(,?)\s*`)}\s*\}`, 'dg')
+  const commas = [...masked.matchAll(action)].flatMap(match =>
+    match.indices!.slice(1).flatMap(range => range && range[1] > range[0] ? [range[0]] : []))
+  let end = 0
+  const parts = commas.map(index => {
+    const part = text.slice(end, index) + ' '
+    end = index + 1
+    return part
+  })
+  return parts.join('') + text.slice(end)
+}
+
 /** The registered ESD ID can consume the closing parenthesis of an unpadded condition. */
 function padScenarioConditions(text: string): string {
   const masked = text.replace(codeOrComment, part => part.replace(/[^\r\n]/g, ' '))
@@ -145,11 +170,13 @@ export class ModelEditorConverter {
   }
 
   async validate(kind: ModelKind, grammar: Uint8Array, content: string) {
-    try { return (await grammarSignatures(this.python, grammar, [content]))[0]! }
+    const text = kind === 'Statechart' ? normalizeStatechartActions(content) : content
+    try { return (await grammarSignatures(this.python, grammar, [text]))[0]! }
     catch (error) { throw new ModelEditorError('validation', `${kind} textX: ${errorText(error)}`) }
   }
 
   async sync(kind: ModelKind, grammar: Uint8Array, draft: EditorDraft, environment?: string) {
+    const source = kind === 'Statechart' ? normalizeStatechartActions(draft.text) : draft.text
     const forward = async (text: string) => {
       const scenario = kind === 'ExternalScenario'
       if (scenario && !environment) throw new ModelEditorError('converter-dialect', 'ExternalScenario requires Environment.dsl from the same revision')
@@ -164,10 +191,11 @@ export class ModelEditorConverter {
       const output = await this.call('/rbg-to-dsl' + suffix[kind], JSON.stringify(wire), true, editorLimit)
       if (kind === 'ExternalScenario') return padScenarioConditions(output)
       if (kind === 'DialogMap') return retainDialogHeader(output, draft.text)
+      if (kind === 'Statechart') return normalizeStatechartActions(output)
       return output
     }
-    const original = await this.validate(kind, grammar, draft.text)
-    const base = await forward(draft.text)
+    const original = await this.validate(kind, grammar, source)
+    const base = await forward(source)
     const roundtrip = await backward(base.wire)
     const equalMarkers = (text: string) => JSON.stringify(markers(text)) === JSON.stringify(markers(draft.text))
     const validateOutput = async (text: string) => {
@@ -177,7 +205,7 @@ export class ModelEditorConverter {
     if (await validateOutput(roundtrip) !== original || !equalMarkers(roundtrip)) {
       throw new ModelEditorError('converter-loss', `${kind} round trip changed DSL declarations, references or requirement markers`)
     }
-    if (!draft.changes.length) return { text: draft.text, graph: base.graph, wire: base.wire }
+    if (!draft.changes.length) return { text: source, graph: base.graph, wire: base.wire }
     try { base.apply(draft.changes) }
     catch (error) { throw new ModelEditorError('converter-loss', errorText(error)) }
     const edited = await backward(base.wire)

@@ -25,10 +25,57 @@ function unique<T>(items: readonly T[]): T[] {
   return [...new Map(items.map(item => [JSON.stringify(item), item])).values()]
 }
 
+type ExternalCandidate = RelationSeed['external_candidates'][number]
+export function externalIdentity(node?: ExternalCandidate) {
+  return node && { kind: node.kind, name: node.name, system_name: node.system_name }
+}
+
+export function externalIdentityDifferences(delta: RelationDelta, snapshot: RelationSeed) {
+  return delta.external_candidates.flatMap(proposed => {
+    const registered = snapshot.external_candidates.find(item => item.id === proposed.id)
+    if (!registered || JSON.stringify(externalIdentity(registered)) === JSON.stringify(externalIdentity(proposed))) return []
+    const namedSystem = proposed.system_name?.trim()
+    const conflictingSystem = registered.system_name && namedSystem && namedSystem !== registered.system_name &&
+      proposed.evidence.some(item => item.text.includes(namedSystem))
+    return [{ id: proposed.id, registered: externalIdentity(registered)!, proposed: externalIdentity(proposed)!,
+      evidence: proposed.evidence.map(item => [item.source_file, item.section_id, item.text].filter(Boolean).join(' · ')), compatible: registered.kind === proposed.kind && registered.name === proposed.name && !conflictingSystem }]
+  })
+}
+
+export class ExternalIdentityConflict extends Error {}
+
+export function registeredDelta(delta: RelationDelta, snapshot: RelationSeed, accepted: readonly string[]) {
+  const differences = externalIdentityDifferences(delta, snapshot)
+  const conflict = differences.find(row => !row.compatible)
+  if (conflict) throw new ExternalIdentityConflict(`Conflicting external relation identity: ${conflict.id} (${conflict.registered.name} / ${conflict.proposed.name})`)
+  if (differences.some(row => !accepted.includes(row.id)) ||
+      accepted.some(id => !differences.some(row => row.id === id))) throw new ExternalIdentityConflict('External object identity requires review')
+  const nodes = delta.external_candidates.map(item => {
+    const row = differences.find(diff => diff.id === item.id)
+    return row ? { ...item, ...row.registered } : item
+  })
+  // A bare reference must survive replacement of this feature's old contribution.
+  for (const edge of [...delta.relations, ...delta.resource_artifact_relations]) {
+    const node = snapshot.external_candidates.find(item => item.id === edge.target)
+    if (node && !nodes.some(item => item.id === node.id)) nodes.push({ ...node, evidence: edge.evidence })
+  }
+  return { ...delta, external_candidates: nodes, consistency_issues: [...delta.consistency_issues, ...differences.map(row => ({
+    issue: 'Retained registered external identity', ...row,
+  }))] }
+}
+
 export function checkedDelta(value: unknown, seed: RelationSeed, name: string, source: string, sourcePath: string): RelationDelta {
   const delta = relationDeltaSchema.parse(value)
   if (delta.source_function !== name) throw new Error('Relation delta belongs to another function')
   const internal = new Set(seed.requirements.map(item => item.name))
+  const proposed = new Map<string, ExternalCandidate>()
+  for (const item of delta.external_candidates) {
+    const other = proposed.get(item.id)
+    if (other && JSON.stringify(externalIdentity(other)) !== JSON.stringify(externalIdentity(item))) {
+      throw new ExternalIdentityConflict(`Conflicting external relation identity: ${item.id}`)
+    }
+    proposed.set(item.id, item)
+  }
   const known = new Map([...seed.external_candidates, ...delta.external_candidates].map(item => [item.id, item.kind]))
   const normalize = (items: z.infer<typeof evidence>[]) => items.map(item => {
     const normalizeLine = (line: string) => line.replace(/\r\n/g, '\n')
@@ -48,8 +95,9 @@ export function checkedDelta(value: unknown, seed: RelationSeed, name: string, s
     }
     return [{ ...item, evidence }]
   })
-  return { ...delta, relations: filter(delta.relations, false), resource_artifact_relations: filter(delta.resource_artifact_relations, true),
+  const checked = { ...delta, relations: filter(delta.relations, false), resource_artifact_relations: filter(delta.resource_artifact_relations, true),
     external_candidates: delta.external_candidates.map(item => ({ ...item, evidence: normalize(item.evidence) })) }
+  return registeredDelta(checked, seed, externalIdentityDifferences(checked, seed).map(row => row.id))
 }
 
 type Contribution = { featureId: string; runId: string; sourceSha256: string; delta: RelationDelta }

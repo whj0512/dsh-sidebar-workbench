@@ -18,11 +18,9 @@
 .root summary { cursor: pointer; min-height: 28px; color: var(--dsw-alias-label-secondary); }
 .root .workspace { border: .5px solid var(--workbench-line); border-radius: var(--dsw-radius-md); padding: 8px 12px; margin: 0 0 12px; background: var(--dsw-alias-bg-base); }
 .workspace summary { min-height: 24px; }
-.mode, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .actions + .actions { margin-top: 12px; }
 .backButton { margin-bottom: 16px; }
-.mode { justify-content: space-between; }
-.mode span { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .notice { margin: 12px 0 0; padding: 10px 12px; background: var(--workbench-tint); border-left: 3px solid var(--workbench-accent); border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .navigationBar { padding: 2px 12px; background: var(--dsw-alias-bg-base); border-bottom: .5px solid var(--workbench-line); }
 .root .navigation { margin: 0; border-radius: 0; background: var(--dsw-alias-bg-base); }
@@ -56,11 +54,6 @@
 .root .secondaryButton { background: var(--workbench-tint); color: var(--workbench-accent); border: .5px solid var(--workbench-line); }
 .root button:disabled { opacity: .45; }
 .root :is(button, textarea, select):focus-visible { outline: 2px solid var(--workbench-accent); outline-offset: 2px; }
-.runState { padding: 8px 12px; border-radius: var(--dsw-radius-sm); background: var(--workbench-tint); color: var(--workbench-accent); }
-.stages { padding-left: 20px; }
-.stages li { padding: 8px 0; border-bottom: .5px solid var(--workbench-line); }
-.stages span { margin-left: 12px; color: var(--dsw-alias-label-secondary); }
-.footer { border-top: .5px solid var(--workbench-line); background: var(--dsw-alias-bg-base); padding: 12px 20px; display: flex; gap: 8px; flex-wrap: wrap; }
 @media (hover: hover) {
   .root .secondaryButton:hover:not(:disabled) { background: color-mix(in srgb, var(--workbench-accent) 12%, var(--dsw-alias-bg-base)); }
   .root .primaryButton:hover:not(:disabled) { background: color-mix(in srgb, var(--workbench-accent) 85%, var(--dsw-alias-label-primary)); }

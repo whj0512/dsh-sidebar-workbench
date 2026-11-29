@@ -1,4 +1,4 @@
-/** Native page behavior with real view store and demo domain; no Host or model is impersonated. */
+/** Native page behavior with the Session-scoped view state and workspace projection. */
 import { useSyncExternalStore } from 'react'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -48,31 +48,25 @@ function fixture(dictionary = en) {
     draftChanged: () => {}, t: translator(dictionary), useTabInfo: () => tabInfo('tab1', tabLifetime.signal),
     useWorkbench: (selector: (s: ReturnType<typeof source.getSnapshot>) => unknown) => selector(useSyncExternalStore(source.subscribe, source.getSnapshot)),
     useStore: (selector: (s: ReturnType<typeof store.getSnapshot>) => unknown) => selector(useSyncExternalStore(store.subscribe, store.getSnapshot)),
-    actions: store.actions, start: (op, scope, scenario) => { data.start('s1', op, scope, scenario) },
-    act: (id, action) => data.act(id, action), project: () => {},
+    actions: store.actions, project: () => {},
   } as WorkbenchProps
   return { data, props, workspace, tabLifetime }
 }
-it('keeps model previews stable while editing drafts and refreshes translated panels without losing view state', () => {
+function openSettings(root: Pick<typeof screen, 'getByRole'>) {
+  fireEvent.click(root.getByRole('button', { name: en.more }))
+  fireEvent.click(screen.getByRole('menuitem', { name: en.settings }))
+}
+it('keeps draft protection stable while editing and preserves the draft across locale changes', () => {
   const f = fixture()
-  const t = vi.fn(f.props.t)
   const draftChanged = vi.fn()
-  const props = { ...f.props, t, draftChanged }
+  const props = { ...f.props, draftChanged }
   const body = render(<Workbench {...props} />)
   try {
-    fireEvent.click(screen.getByRole('button', { name: en.demo }))
-    fireEvent.click(screen.getByRole('tab', { name: en.models }))
-    fireEvent.click(screen.getByRole('button', { name: 'Statechart' }))
-    const previewCalls = () => t.mock.calls.filter(([key]) => key === 'modelReadOnly').length
-    const before = previewCalls()
+    openSettings(screen)
     fireEvent.change(screen.getByLabelText(en.draft), { target: { value: 'First' } })
     fireEvent.change(screen.getByLabelText(en.draft), { target: { value: 'Revised' } })
-    expect(previewCalls()).toBe(before)
     expect(draftChanged.mock.calls.map(([, dirty]) => dirty)).toEqual([false, true])
     body.rerender(<Workbench {...props} t={translator(zh)} />)
-    expect(screen.getByText(zh.modelReadOnly)).toBeTruthy()
-    expect(screen.queryByText(en.modelReadOnly)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Statechart' }).getAttribute('aria-pressed')).toBe('true')
     expect((screen.getByLabelText(zh.draft) as HTMLTextAreaElement).value).toBe('Revised')
     fireEvent.change(screen.getByLabelText(zh.draft), { target: { value: '' } })
     expect(draftChanged.mock.calls.map(([, dirty]) => dirty)).toEqual([false, true, false])
@@ -86,22 +80,7 @@ it.each([en, zh])('shows production unavailability and all four keyboard-accessi
   fireEvent.keyDown(screen.getByRole('tab', { name: dictionary.flow }), { key: 'ArrowRight' })
   expect(screen.getByRole('tab', { name: dictionary.models }).getAttribute('aria-selected')).toBe('true')
   expect(screen.getByText(dictionary.modelingUnavailable)).toBeTruthy()
-  expect(screen.queryByText(dictionary.modelSample)).toBeNull()
   f.data.dispose()
-})
-it('demonstrates a run without production writes and retains facts across body remount', () => {
-  const f = fixture(); const body = render(<Workbench {...f.props} />)
-  fireEvent.click(screen.getByRole('button', { name: en.demo }))
-  fireEvent.click(screen.getByRole('button', { name: en.features }))
-  fireEvent.click(screen.getByRole('button', { name: en.model }))
-  expect(screen.getByRole('button', { name: en.advance })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.advance }))
-  body.unmount(); render(<Workbench {...f.props} />)
-  expect(screen.getByRole('button', { name: en.cancel })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.cancel }))
-  expect(screen.getByRole('button', { name: en.confirmCancel })).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: en.confirmCancel }))
-  expect(f.data.executor.list()[0]?.state).toBe('cancelled'); f.data.dispose()
 })
 it('distinguishes pending workspace membership from unbound', () => {
   const f = fixture(); render(<Workbench {...f.props} />)
@@ -167,7 +146,7 @@ it('opens only the matching modeling run in its execution Session and keeps item
     fireEvent.click(screen.getByRole('button', { name: en.modelingTitle }))
     await screen.findByText(run.id)
     expect(started.map(item => item.feature.id)).toEqual([secondFeature.id, feature.id])
-    expect(screen.getByText('Modeling runs in progress: 2')).toBeTruthy()
+    expect(screen.getByText(en.modelingActiveCount.replace('{count}', '2'))).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: en.run }))
     fireEvent.click(screen.getByRole('menuitem', {
       name: translator(en)('modelingSelectRun', { name: newerRun.feature.name, id: newerRun.id }),
@@ -194,7 +173,7 @@ it('opens only the matching modeling run in its execution Session and keeps item
   } finally { data.dispose() }
 })
 
-it('shares workspace demo facts while same-workspace Sessions retain independent tab drafts through remount', () => {
+it('keeps drafts independent across Sessions in the same workspace and restores them on remount', () => {
   const workspace: WorkspaceView = { workspaceId: 'workspace-a' as WorkspaceView['workspaceId'], title: 'Shared project', path: '/fixture',
     sessionIds: ['s1' as WorkspaceView['sessionIds'][number], 's2' as WorkspaceView['sessionIds'][number]], createdAt: '', updatedAt: '' }
   const list = createSnapshotStore<WorkspaceSnapshot>({ items: [workspace], state: 'idle', phase: 'ready', error: null, archivedSessionIds: [], pinnedSessionIds: [] })
@@ -209,8 +188,7 @@ it('shares workspace demo facts while same-workspace Sessions retain independent
       t: translator(en), useTabInfo: () => info, draftChanged: () => {},
       useWorkbench: selector => selector(useSyncExternalStore(source.subscribe, source.getSnapshot)),
       useStore: selector => selector(useSyncExternalStore(store.subscribe, store.getSnapshot)),
-      actions: store.actions, start: (op, scope, scenario) => { data.start(sessionId, op, scope, scenario) },
-      act: (id, action) => data.act(id, action), project: () => {},
+      actions: store.actions, project: () => {},
     } as WorkbenchProps
   }
   const first = bind('s1')
@@ -220,37 +198,23 @@ it('shares workspace demo facts while same-workspace Sessions retain independent
   try {
     const a = within(left.container)
     const b = within(right.container)
-    fireEvent.click(a.getByRole('button', { name: en.demo }))
-    fireEvent.click(b.getByRole('button', { name: en.demo }))
-    fireEvent.click(a.getByRole('tab', { name: en.models }))
-    fireEvent.click(b.getByRole('tab', { name: en.models }))
-    fireEvent.click(a.getByRole('button', { name: 'Statechart' }))
-    fireEvent.change(a.getByRole('textbox'), { target: { value: 'Session one only' } })
-    expect((b.getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
-    expect(b.getByRole('button', { name: 'Environment' }).getAttribute('aria-pressed')).toBe('true')
+    openSettings(a)
+    openSettings(b)
+    fireEvent.change(a.getByLabelText(en.draft), { target: { value: 'Session one only' } })
+    expect((b.getByLabelText(en.draft) as HTMLTextAreaElement).value).toBe('')
     left.unmount()
     const restored = render(<Workbench {...first} />)
-    expect((within(restored.container).getByRole('textbox') as HTMLTextAreaElement).value).toBe('Session one only')
-    act(() => { data.start('s1', 'model', ['OnePedal'], 'success') })
-    expect(data.source('s2').getSnapshot().runs[0]?.request.binding.workspaceId).toBe(workspace.workspaceId)
+    expect((within(restored.container).getByLabelText(en.draft) as HTMLTextAreaElement).value).toBe('Session one only')
   } finally { data.dispose() }
 })
 
-it('announces run changes and keeps unload protection after the sidebar closes without changing draft data', () => {
+it('keeps unload protection after the sidebar closes without changing draft data', () => {
   const f = fixture()
   const guard = new DraftGuard(window)
   const props = { ...f.props, draftChanged: (key: string, dirty: boolean, signal: AbortSignal) => guard.update(key, dirty, signal) }
   const body = render(<Workbench {...props} />)
   try {
-    fireEvent.click(screen.getByRole('button', { name: en.demo }))
-    fireEvent.click(screen.getByRole('button', { name: en.features }))
-    fireEvent.click(screen.getByRole('button', { name: en.model }))
-    const status = screen.getByLabelText(en.dimensions)
-    expect(status.getAttribute('aria-live')).toBe('polite')
-    const before = status.textContent
-    fireEvent.click(screen.getByRole('button', { name: en.advance }))
-    expect(status.textContent).not.toBe(before)
-    fireEvent.click(screen.getByRole('tab', { name: en.models }))
+    openSettings(screen)
     fireEvent.change(screen.getByLabelText(en.draft), { target: { value: 'Keep this draft' } })
     body.unmount()
     const leaving = new Event('beforeunload', { cancelable: true })

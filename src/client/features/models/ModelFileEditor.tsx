@@ -114,7 +114,6 @@ export function ModelFileEditor({ t, runId, file, kind, revisionId, opened, draf
       return
     }
     if (!code.current) return
-    code.current.focus({ preventScroll: true })
     code.current.setSelectionRange(location.index, location.index + location.length)
     const row = code.current.value.slice(0, location.index).split('\n').length
     code.current.scrollTop = Math.max(0, row - 3) * 19

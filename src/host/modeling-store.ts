@@ -12,11 +12,15 @@ const id = z.string().uuid()
 const publishedModel = z.object({
   runId: id, featureId: id, sourceSha256: z.string(), relationSha256: z.string(),
   editorRevisionId: id.optional(),
+  alignmentRunId: id.optional(),
   delta: modelArtifactSchema, artifacts: z.array(modelArtifactSchema),
 }).strict()
 const generation = z.object({
   schema: z.literal(1), projectId: id, baselineId: id, revision: z.number().int().positive(), runId: id,
   relations: modelArtifactSchema, models: z.array(publishedModel),
+  reviewedRelations: z.array(z.object({
+    runId: id, featureId: id, sourceSha256: z.string(), delta: modelArtifactSchema,
+  }).strict()).optional(),
 }).strict()
 export type ModelPublication = z.infer<typeof generation>
 
@@ -36,6 +40,14 @@ export class ModelingStore {
   }
 
   private name(revision: number): string { return `${String(revision).padStart(12, '0')}.json` }
+
+  async readRevision(revision: number): Promise<ModelPublication | undefined> {
+    if (!revision) return undefined
+    const name = this.name(revision)
+    const value = generation.parse(JSON.parse((await boundedFile(this.root, `${path}/${name}`, this.limit)).toString('utf8')))
+    if (value.projectId !== this.projectId || value.revision !== revision) throw new Error('Invalid model publication identity')
+    return value
+  }
 
   async publish(expected: number, value: ModelPublication, check: () => Promise<void>): Promise<boolean> {
     if (((await this.read())?.revision ?? 0) !== expected) return false

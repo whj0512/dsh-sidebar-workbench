@@ -24,7 +24,7 @@ function RelinkConfirmation({ t, result, project, loading }: Pick<Parameters<typ
   </section>
 }
 
-/** @param props - Project facts, independent of draft and demo run state. @returns Project status and actions. */
+/** @param props - Current workspace and project facts. @returns Project status and actions. */
 export const ProjectPanel = memo(function ProjectPanel({ t, phase, loading, result, project, go }: { t: TranslateNS<'sidebarWorkbench'>; phase: DataSnapshot['phase']; loading: boolean; result: DataSnapshot['projectResult']; project: WorkbenchInjected['project']; go: (page: Page) => void }) {
   return (
     <div className={css.card} data-page="P00">

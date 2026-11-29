@@ -17,6 +17,9 @@ export const itemizationConfigSchema = z.object({
   }).strict()).default([]),
   operationTimeoutMs: z.number().int().positive().max(2147483647).default(1200000),
   modelingStageTimeoutMs: z.number().int().positive().max(2147483647).default(3600000),
+  modelingMaxConcurrency: z.number().int().positive().default(1),
+  // Accept profiles written while explicit repair requests used a separate cap.
+  modelingRepairMaxConcurrency: z.number().int().positive().optional(),
   terminationGraceMs: z.number().int().positive().max(2147483647).default(5000),
   // Compatibility with profiles that set an output limit for the former Python runner.
   maxOutputBytes: z.number().int().positive().optional(),
@@ -26,7 +29,8 @@ export const itemizationConfigSchema = z.object({
   maxCandidateSubmissions: z.number().int().positive().optional(),
   maxModelOutputTokens: z.number().int().positive().default(65536),
   pollIntervalMs: z.number().int().positive().default(2000),
-}).strict().transform(({ originalSkillsDirectory: _legacyDirectory, maxOutputBytes: _legacyOutputLimit, ...config }) => config)
+}).strict().transform(({ originalSkillsDirectory: _legacyDirectory, maxOutputBytes: _legacyOutputLimit,
+  modelingRepairMaxConcurrency: _legacyRepairLimit, ...config }) => config)
 export type ItemizationConfig = z.infer<typeof itemizationConfigSchema>
 export const itemizationCommandSchema = z.object({
   action: z.enum(['inspect', 'start', 'cancel', 'reconcile', 'delete-run', 'candidate', 'compare', 'adopt']),

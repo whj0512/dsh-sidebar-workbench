@@ -2,7 +2,6 @@
 import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkbenchData } from '../state/data.ts'
 import type { ViewStore } from '../state/view-store.ts'
-import type { Operation, Scenario } from '../../shared/workflow.ts'
 import type { ProjectCommand } from '../../shared/project.ts'
 import type { ItemizationCommand, ItemizationResult } from '../../shared/itemization-api.ts'
 import type { ModelingAction, ModelingResult } from '../../shared/modeling-api.ts'
@@ -18,8 +17,6 @@ export interface WorkbenchInjected {
   sessionId: string
   draftChanged: (key: string, dirty: boolean, signal: AbortSignal) => void
   hooks: { workbench: ReturnType<WorkbenchData['source']> }
-  start: (operation: Operation, scope: readonly string[], scenario: Scenario) => void
-  act: WorkbenchData['act']
   project: (action: ProjectCommand['action'], fields?: Pick<ProjectCommand, 'materials' | 'expectedProjectId' | 'expectedRevision'>) => void
 }
 /** Session-owned values passed to the root-scoped workbench content. */

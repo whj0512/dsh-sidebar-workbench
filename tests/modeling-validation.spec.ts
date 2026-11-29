@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import { entityRegistryValidationView, makeMapping, validateIfThen, type ModelSource, type Requirements } from '../src/host/modeling-validation.ts'
+import { alignmentChanges, statechartGrammarRepairs } from '../src/host/modeling-review.ts'
 
 const requirements: Requirements = {
   schema_version: '1.0', run_id: 'run', feature_id: 'feature', source: { path: 'Source.md', sha256: 'verified' },
@@ -17,6 +18,54 @@ const model: ModelSource = {
   ].join('\n'),
 }
 const row = { requirement_id: 'REQ-1', result: 'Stops', file: model.path, element: 'Stop', code: 'to: Stopped' }
+
+it('accepts a unique canonical interaction but refuses to weaken or regroup an existing condition', () => {
+  const environment: ModelSource = { path: 'Environment.dsl', kind: 'Environment', text: 'Environment {\nInteraction Stop_Request { Signal Stop };\n}' }
+  const scenario: ModelSource = { path: 'ExternalScenarios/Stop.dsl', kind: 'ExternalScenario',
+    text: 'Scenario Stop {\n  if (A and (B or C)) {\n    Interaction Stop-Request;\n  }\n}' }
+  const base = { file: scenario.path, quote: requirements.requirements[0]!.source_text, requirementId: 'REQ-1' }
+  const reviewed = alignmentChanges({ changes: [
+    { ...base, before: '(A and (B or C))', after: '((A and B) or C)' },
+    { ...base, before: 'Interaction Stop-Request;', after: 'Interaction Stop_Request;' },
+  ], issues: [], assertions: [] }, [environment, scenario], requirements)
+  expect(reviewed.issues).toMatchObject([{ blocking: true, requirementId: 'REQ-1' }])
+  expect(reviewed.changes).toHaveLength(1)
+  expect(reviewed.models[1]?.text).toContain('if (A and (B or C)) {\n    Interaction Stop_Request;')
+})
+
+it('writes grounded behavior edits and deletions in repair candidates and diagnoses unusable anchors individually', () => {
+  const input = { ...model, text: 'State Active {\r\n  old\r\n  old\r\n}\r\n' }
+  const patch = { file: model.path, quote: 'stop and show a warning', requirementId: 'REQ-1' }
+  const result = alignmentChanges({ changes: [
+    { ...patch, before: 'missing', after: 'new' },
+    { ...patch, before: 'old', after: 'new' },
+    { ...patch, before: '  old\n  old', after: '  action Stop;\n  redundant' },
+    { ...patch, before: '  redundant\n', after: '' },
+    { ...patch, before: 'Stop', after: 'Other', quote: 'unrelated' },
+  ], assertions: [], issues: [] }, [input], requirements, 'repair')
+  expect(result.models[0]?.text).toBe('State Active {\r\n  action Stop;\r\n}\r\n')
+  expect(result.changes).toHaveLength(2)
+  expect(result.issues.map(row => row.message)).toEqual([
+    expect.stringContaining('not found'), expect.stringContaining('more than once'), expect.stringContaining('Quote'),
+  ])
+  expect(input.text).toContain('old')
+})
+
+it('accepts Statechart action separator repairs without changing the expression', () => {
+  const before = '{pre_think: 0, post_think: 0, express: "Stops, shows warning", type: "action"}'
+  const after = '{pre_think: 0 post_think: 0 express: "Stops, shows warning" type: "action"}'
+  const statechart = { ...model, text: model.text.replace('  // requirement_ids', `  ${before}\n  // requirement_ids`) }
+  const patch = { file: statechart.path, requirementId: 'REQ-1', quote: requirements.requirements[0]!.source_text, before, after }
+  const result = alignmentChanges({ changes: [patch, { ...patch, before: after, after: after.replace('Stops, shows warning', 'Stops') }],
+    issues: [], assertions: [] }, [statechart], requirements)
+  expect(result.changes).toHaveLength(1)
+  expect(result.issues).toMatchObject([{ blocking: true, requirementId: 'REQ-1' }])
+  expect(result.models[0]?.text).toContain(after)
+  const referenced = { ...statechart, text: statechart.text.replace('Statechart Drive {', '// requirement_ids: REQ-1\nStatechart Drive {') }
+  const normalized = statechartGrammarRepairs([referenced], requirements)
+  expect(normalized.changes).toMatchObject([{ requirementId: 'REQ-1', quote: patch.quote, before: `  ${before}` }])
+  expect(normalized.models[0]?.text).toMatch(/express: "Stops, shows warning"/)
+})
 
 it('links annotated models and environment declarations independently of behavioral coverage', () => {
   const external = { ...requirements.requirements[0]!, requirement_id: 'REQ-10', testability: 'external_dependency' as const,

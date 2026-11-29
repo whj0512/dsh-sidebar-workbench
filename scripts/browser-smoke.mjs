@@ -12,11 +12,11 @@ const output = resolve(process.env.DSH_TEST_OUTPUT_DIR ?? 'artifacts')
 await mkdir(output, { recursive: true })
 
 const copies = [
-  { locale: 'zh-CN', title: '需求建模工作台', entry: /^需求建模工作台 材料/, click: '点击试试', reset: '重置',
-    count: value => `已点击 ${value} 次`, open: '打开右侧边栏', close: '关闭', next: '继续',
+  { locale: 'zh-CN', title: '需求建模工作台', entry: /^需求建模工作台 材料/,
+    open: '打开右侧边栏', close: '关闭', next: '继续',
     choose: '选择工作区', defaultWorkspace: '默认工作区', newTab: '新标签页', guide: '开始', fullscreen: '全屏' },
-  { locale: 'en-US', title: 'Requirements workbench', entry: /^Requirements workbench Materials/, click: 'Try clicking', reset: 'Reset',
-    count: value => `Click count: ${value}`, open: 'Open right sidebar', close: 'Close', next: 'Continue',
+  { locale: 'en-US', title: 'Requirements workbench', entry: /^Requirements workbench Materials/,
+    open: 'Open right sidebar', close: 'Close', next: 'Continue',
     choose: 'Choose workspace', defaultWorkspace: 'Default workspace', newTab: 'New tab', guide: 'Start', fullscreen: 'Fullscreen' },
 ]
 const browser = await launchBrowser()
@@ -81,13 +81,14 @@ try {
       await body.getByRole('button',{name:init,exact:true}).last().click();
       await body.getByText(/^(?:项目 ID|Project ID): [0-9a-f-]{36}$/).waitFor();
 
-      const labels = zh ? {demo:'演示模式',features:'功能与批量运行',model:'完整建模',advance:'推进一个演示阶段',cancel:'取消此运行',confirm:'模拟停止确认',models:'模型',tests:'测试',graph:'图谱'} : {demo:'Demo mode',features:'Features and batches',model:'Full modeling',advance:'Advance one demo stage',cancel:'Cancel this run',confirm:'Simulate stop acknowledgment',models:'Models',tests:'Tests',graph:'Graph'};
-      await body.getByRole('button',{name:labels.demo,exact:true}).click();
-      await body.getByRole('button',{name:labels.features,exact:true}).click();
-      await body.getByRole('button',{name:labels.model,exact:true}).click();
-      await body.getByRole('button',{name:labels.advance,exact:true}).click();
-      await body.getByRole('button',{name:labels.cancel,exact:true}).click();
-      await body.getByRole('button',{name:labels.confirm,exact:true}).click();
+      const labels = zh
+        ? { features: '功能列表', models: '模型', tests: '测试', graph: '图谱', regenerate: '重新生成测试' }
+        : { features: 'Feature list', models: 'Models', tests: 'Tests', graph: 'Graph', regenerate: 'Regenerate tests' }
+      await body.getByRole('button', { name: labels.features, exact: true }).click()
+      await body.getByRole('tab', { name: labels.tests, exact: true }).click()
+      const regenerate = body.getByRole('button', { name: labels.regenerate, exact: true })
+      await regenerate.waitFor()
+      assert.ok(await regenerate.isDisabled())
       await body.screenshot({ animations: 'disabled', path:resolve(output,copy.locale+'-light.png')});
       for (const label of [labels.models,labels.tests,labels.graph]) await body.getByRole('tab',{name:label,exact:true}).click();
       await page.emulateMedia({colorScheme:'dark'});
@@ -113,7 +114,7 @@ try {
       assert.equal(await page.locator('vite-error-overlay').count(), 0)
       assert.deepEqual(errors.filter(error => !error.startsWith('[deepseek-account] account read failed')), [])
       report.checks.push({ locale: copy.locale, result: 'passed', viewports: ['1440x1000', '390x844'],
-        scenarios: ['native entry', 'real Host initialization', 'explicit demo', 'stage advance', 'cancel acknowledgment', 'four views', 'light/dark', '390px', '390px menu fits and closes'], errors })
+        scenarios: ['native entry', 'real Host initialization', 'real feature list', 'test generation blocked without an adopted model', 'four views', 'light/dark', '390px', '390px menu fits and closes'], errors })
     } catch (error) {
       await page.screenshot({ animations: 'disabled',  path: resolve(output, `${copy.locale}-failure.png`) })
       report.checks.push({ locale: copy.locale, result: 'failed', error: String(error), errors })

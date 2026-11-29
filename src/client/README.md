@@ -14,19 +14,16 @@
 | `app/workbench-types.ts` | Slot 的运行时、语言、store 和命令注入类型 |
 | `components/definition.ts` | sidebar tab id/kind 和开始页入口定义 |
 | `components/WorkbenchTitle.tsx` | 宿主 tab 标题 Slot 的组件 |
-| `components/WorkbenchChrome.tsx` | 页面标题、工作区路径、demo 切换、更多菜单和主导航 |
+| `components/WorkbenchChrome.tsx` | 页面标题、工作区路径、更多菜单和主导航 |
 | `components/WorkflowOverview.tsx` | 三条流水线的概览入口 |
+| `features/models/ModelingPanel.tsx` | 功能选择、建模运行、模型编辑与测试用例入口 |
 | `features/project/ProjectPanel.tsx` | 当前项目信息以及初始化、刷新和重新关联入口 |
 | `features/project/ProjectSummary.tsx` | 真实项目版本、正式基线、资源状态与指纹，已登记文件的宿主预览入口 |
 | `features/project/MaterialsForm.tsx` | 初始化材料字段、校验、错误定位和提交 |
 | `features/project/ItemizationPanel.tsx` | 真实条目化运行、调整、候选读取、差异和影响确认；轮询 Host 持久化事实，关闭视图不取消运行 |
 | `features/project/MaterialPathInput.tsx` | 铺满可用宽度的材料路径输入、宿主 Menu 的 `@` 目录选择，以及使用聊天同款 ReferenceChip 的文件预览入口；版本号保留文本输入 |
 | `features/project/file-lookup.ts` | 区分真实空目录、读取失败与宿主未加载文件查询协议；协议不匹配提示重启 DSH 并刷新页面 |
-| `features/models/ModelsPanel.tsx` | 模型类型选择、只读预览、来源和相关命令入口 |
-| `features/runs/RunCard.tsx` | 单个运行的状态、阶段与操作按钮 |
-| `features/runs/RunViews.tsx` | 运行列表、产物列表和远程操作授权确认页面 |
-| `features/runs/run-selection.ts` | 查找满足条件的最新运行，不修改原运行数组 |
-| `state/data.ts` | Session 与工作区归属解析、项目请求与结果、demo 执行器和页面数据快照 |
+| `state/data.ts` | Session 与工作区归属解析、项目请求与结果、页面数据快照 |
 | `state/view-store.ts` | 页面、选中项、草稿、表单字段等内存视图状态 |
 | `state/draft-guard.ts` | 按键记录非空草稿并管理 beforeunload 监听 |
 | `i18n/locales.ts` | 中英文 typed locale 字典及类型声明 |
@@ -43,7 +40,7 @@
 ## 修改时从哪里入手
 
 - 改项目初始化界面：`features/project/`；改请求或工作区归属：`state/data.ts`。
-- 改模型界面：`features/models/`；改运行卡片、授权或产物界面：`features/runs/`。
+- 改建模、测试用例或建模运行详情：`features/models/`。
 - 改导航或 tab：`components/`；增加页面组合：`app/Workbench.tsx`。
 - 改文案：`i18n/locales.ts`；改外观：`styles/Workbench.module.css`。
 - 改注册或卸载行为：`index.ts`；改 Slot 注入字段：`app/workbench-types.ts` 及其注册方。

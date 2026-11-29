@@ -291,3 +291,18 @@ export const strictTextx = [
   '    model.model_from_file(file, encoding="utf-8-sig")',
   '    print(file)',
 ].join('\n')
+
+export const reviewTextx = [
+  'import json, sys',
+  'from textx import metamodel_from_file',
+  'from textx.exceptions import TextXError',
+  'grammar, *files = sys.argv[1:]',
+  'model = metamodel_from_file(grammar)',
+  'for path in files:',
+  '    try:',
+  '        model.model_from_file(path, encoding="utf-8-sig")',
+  '    except TextXError as error:',
+  '        print(json.dumps({"detail": str(error)[:1200], "line": getattr(error, "line", None), "column": getattr(error, "col", None)}, ensure_ascii=False))',
+  '        raise SystemExit(1)',
+  '    print(path)',
+].join('\n')

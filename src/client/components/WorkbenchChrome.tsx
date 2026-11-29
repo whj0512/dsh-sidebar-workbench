@@ -7,9 +7,9 @@ import type { Page } from '../state/view-store.ts'
 import css from '../styles/Workbench.module.css'
 
 /** @param props - Navigation and workspace display facts. @returns Header and primary tabs. */
-export const WorkbenchChrome = memo(function WorkbenchChrome({ t, workspace, phase, baseline, demo, primary, uid, go, toggleDemo }: {
-  t: TranslateNS<'sidebarWorkbench'>; workspace: DataSnapshot['workspace']; phase: DataSnapshot['phase']; baseline: string; demo: boolean
-  primary: Page; uid: string; go: (page: Page) => void; toggleDemo: () => void
+export const WorkbenchChrome = memo(function WorkbenchChrome({ t, workspace, phase, primary, uid, go }: {
+  t: TranslateNS<'sidebarWorkbench'>; workspace: DataSnapshot['workspace']; phase: DataSnapshot['phase']
+  primary: Page; uid: string; go: (page: Page) => void
 }) {
   const [menu, setMenu] = useState(false)
   return (
@@ -17,8 +17,12 @@ export const WorkbenchChrome = memo(function WorkbenchChrome({ t, workspace, pha
       <div className={css.chrome}>
         <header className={css.header}>
           <div className={css.heading}>
-            <h1>{t('title')}</h1>
-            <p>{workspace?.title ?? t(phase === 'ready' ? 'unbound' : phase)}</p>
+            <h1>
+              {t('title')}
+            </h1>
+            <p>
+              {workspace?.title ?? t(phase === 'ready' ? 'unbound' : phase)}
+            </p>
           </div>
           <Menu
             anchor={
@@ -45,24 +49,19 @@ export const WorkbenchChrome = memo(function WorkbenchChrome({ t, workspace, pha
         </header>
         {workspace && (
           <details className={css.workspace}>
-            <summary>{t('root')}</summary>
-            <p className={css.path}>{workspace.path}</p>
+            <summary>
+              {t('root')}
+            </summary>
+            <p className={css.path}>
+              {workspace.path}
+            </p>
           </details>
         )}
-        <div className={css.mode}>
-          <Button
-            className={css.secondaryButton}
-            variant="outline"
-            onClick={toggleDemo}
-          >
-            {t(demo ? 'production' : 'demo')}
-          </Button>
-          {demo && (
-            <span>{t('version')}: {baseline}</span>
-          )}
-        </div>
-        <p className={css.notice} role="status">
-          {t(demo ? 'demoNotice' : 'unavailable')}
+        <p
+          className={css.notice}
+          role="status"
+        >
+          {t('unavailable')}
         </p>
       </div>
       <div className={css.navigationBar}>

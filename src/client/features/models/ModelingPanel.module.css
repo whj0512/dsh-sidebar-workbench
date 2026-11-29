@@ -7,7 +7,7 @@
   overflow-wrap: anywhere;
 }
 
-.panel :is(h2, h3, p, blockquote, pre, label) {
+.panel :is(h2, h3, h4, p, blockquote, pre, label) {
   margin: 0;
 }
 
@@ -40,6 +40,68 @@
   border: 1px solid var(--workbench-line);
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-bg-base);
+}
+
+.runOverview[data-operation='relations'] {
+  border-inline-start: 3px solid var(--workbench-accent);
+}
+
+.runOverview[data-operation='alignment'] {
+  border-block-start: 3px solid var(--workbench-accent);
+}
+
+.taskType {
+  color: var(--workbench-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.reviewInput {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--workbench-tint);
+  border-radius: var(--dsw-radius-md);
+}
+
+.reviewInput dt {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.reviewInput dd {
+  margin: 0;
+}
+
+.reviewGroup, .reviewEntry, .reviewEntry details[open] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.reviewGroup h4 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.repairAction {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+
+.reviewEntry {
+  border-block-start: 1px solid var(--workbench-line);
+  padding-block-start: 8px;
+}
+
+.reviewDiff {
+  max-block-size: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .filters, .modelKinds {
@@ -86,10 +148,117 @@
 }
 
 .panel .labeledField {
+  display: grid;
+  min-width: 0;
   gap: 5px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   font-weight: 500;
+}
+
+.panel :is(.labeledField, .filters) > select {
+  appearance: none;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 32px 7px 11px;
+  border: 1px solid var(--workbench-line);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  background-color: var(--workbench-tint);
+  background-image: linear-gradient(45deg, transparent 50%, var(--workbench-accent) 50%),
+    linear-gradient(135deg, var(--workbench-accent) 50%, transparent 50%);
+  background-position: calc(100% - 15px) center, calc(100% - 10px) center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.panel :is(.labeledField, .filters) > select:is(:hover, :focus-visible) {
+  border-color: var(--workbench-accent);
+}
+
+.panel select option {
+  background-color: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+}
+
+.panel .labeledField select[data-unlinked="true"],
+.panel option[data-unlinked="true"] {
+  color: var(--dsw-alias-label-secondary);
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .panel :is(.labeledField, .filters) > select,
+  .panel :is(.labeledField, .filters) > select::picker(select) {
+    appearance: base-select;
+  }
+
+  .panel :is(.labeledField, .filters) > select::picker-icon {
+    display: none;
+  }
+
+  .panel :is(.labeledField, .filters) > select::picker(select) {
+    box-sizing: border-box;
+    inline-size: anchor-size(width);
+    max-inline-size: calc(100vw - 16px);
+    max-block-size: min(300px, 45vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    margin-block: 4px;
+    padding: 4px;
+    border: 1px solid var(--workbench-line);
+    border-radius: var(--dsw-radius-md);
+    background: var(--dsw-alias-bg-base);
+    box-shadow: 0 5px 18px color-mix(in srgb, var(--dsw-alias-label-primary) 15%, transparent);
+  }
+
+  .panel :is(.labeledField, .filters) option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 5px 9px;
+    border-radius: var(--dsw-radius-sm);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+
+  .panel :is(.labeledField, .filters) option:checked {
+    color: var(--workbench-accent);
+    background: var(--workbench-tint);
+    font-weight: 600;
+  }
+
+  .panel :is(.labeledField, .filters) option:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, var(--workbench-accent) 12%, var(--dsw-alias-bg-base));
+  }
+
+  .panel option::checkmark {
+    order: 2;
+    margin-inline-start: auto;
+    color: var(--workbench-accent);
+  }
+
+  .panel option[data-unlinked="true"]::after {
+    content: attr(data-note);
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border: 1px solid var(--workbench-line);
+    border-radius: var(--dsw-radius-sm);
+    color: var(--dsw-alias-label-secondary);
+    font-size: 11px;
+    font-weight: 400;
+  }
+}
+
+@media (forced-colors: active) {
+  .panel :is(.labeledField, .filters) > select {
+    appearance: auto;
+    background-image: none;
+  }
 }
 
 .list, .stageList {

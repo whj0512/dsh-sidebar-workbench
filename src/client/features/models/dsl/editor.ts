@@ -80,6 +80,9 @@ export function mountDslEditor(container: HTMLElement, options: Options) {
     readOnly: options.readOnly,
     ariaLabel: options.label,
     minimap: { enabled: false },
+    // Navigation selects the mapped range explicitly. A pending Monaco word
+    // highlight would otherwise reject on disposal during fast file switches.
+    occurrencesHighlight: 'off',
     scrollBeyondLastLine: false,
     automaticLayout: true,
     theme: 'vs',
@@ -134,7 +137,6 @@ export function mountDslEditor(container: HTMLElement, options: Options) {
         ),
       )
       editor.revealPositionInCenter(start)
-      editor.focus()
     },
     dispose() {
       if (session) {

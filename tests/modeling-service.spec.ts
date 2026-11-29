@@ -16,18 +16,23 @@ import type { ProjectService } from '../src/host/project-service.ts'
 import { candidateReferenceSchema, materialVersionSchema } from '../src/shared/itemization.ts'
 import { itemizationConfigSchema } from '../src/shared/itemization-api.ts'
 import { modelRunActive, modelingResultSchema, type ModelKind, type ModelingAction, type ModelingRun } from '../src/shared/modeling-api.ts'
+import type { BatchRecord } from '../src/shared/testcase-api.ts'
+import { testcaseMapping, testcaseProjection, testcaseWorkbook } from '../src/host/modeling-testcases.ts'
 
 const identities = { sessionId: 's1', workspaceId: 'w1' }
 const sourceText = '# 2 Drive\nDrive shall stop when Brake requests stop.\n'
 const dispose: (() => Promise<void>)[] = []
 afterEach(async () => { for (const cleanup of dispose.splice(0).reverse()) await cleanup() })
 
-async function fixture({ parallel = false, editor = false } = {}) {
+async function fixture({ parallel = false, editor = false, batch = false, steering = false, modelingMaxConcurrency }: {
+  parallel?: boolean; editor?: boolean; batch?: boolean; steering?: boolean; modelingMaxConcurrency?: number
+} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-modeling-')))
   dispose.push(() => rm(root, { recursive: true, force: true }))
   const id = randomUUID()
   const featureId = randomUUID()
   const brakeId = randomUUID()
+  const steeringId = randomUUID()
   const store = new ItemizationStore(root, id)
   const write = async (path: string, value: unknown) => {
     const contents = typeof value === 'string' ? value : JSON.stringify(value)
@@ -44,15 +49,19 @@ async function fixture({ parallel = false, editor = false } = {}) {
     const folder = `workbench-runs/${runId}/candidate`
     const source = await write(`${folder}/2Drive/2Drive.md`, sourceText)
     const brake = parallel ? await write(`${folder}/3Brake/3Brake.md`, '# 3 Brake\nBrake shall hold.\n') : undefined
+    const steeringSource = steering ? await write(`${folder}/4Steering/4Steering.md`, '# 4 Steering\nSteering shall center.\n') : undefined
     const index = await write(`${folder}/index.json`, { relationFingerprint: 'r1', functions: [
       { id: featureId, name: 'Drive', requirementId: 'UserReq.001', contentSha256: source.sha256, path: source.path },
       ...(brake ? [{ id: brakeId, name: 'Brake', requirementId: 'UserReq.002', contentSha256: brake.sha256, path: brake.path }] : []),
+      ...(steeringSource ? [{ id: steeringId, name: 'Steering', requirementId: 'UserReq.003', contentSha256: steeringSource.sha256, path: steeringSource.path }] : []),
     ], relations: [] })
     const chunks = await write(`${folder}/chunks.json`, {})
     const seed = await write(`${folder}/requirement_relations.json`, { schema_version: '2.0',
-      requirements: [{ name: 'Drive', source_relative_path: '2Drive/2Drive.md' }, { name: 'Brake', source_relative_path: brake ? '3Brake/3Brake.md' : undefined }],
+      requirements: [{ name: 'Drive', source_relative_path: '2Drive/2Drive.md' }, { name: 'Brake', source_relative_path: brake ? '3Brake/3Brake.md' : undefined },
+        ...(steeringSource ? [{ name: 'Steering', source_relative_path: '4Steering/4Steering.md' }] : [])],
       relations: [{ source: 'System', target: 'Drive', relation_type: 'inclusion' }] })
-    const candidate = candidateReferenceSchema.parse({ id: randomUUID(), materialId: material.id, runId, artifacts: [index, source, chunks, seed, ...(brake ? [brake] : [])] })
+    const candidate = candidateReferenceSchema.parse({ id: randomUUID(), materialId: material.id, runId,
+      artifacts: [index, source, chunks, seed, ...(brake ? [brake] : []), ...(steeringSource ? [steeringSource] : [])] })
     await store.publishCandidate(candidate, (await store.read())!.revision)
     return candidate
   }
@@ -63,15 +72,19 @@ async function fixture({ parallel = false, editor = false } = {}) {
       ok: true, binding: { workspaceId, projectId: id, root, revision: 1, status: 'active', unsettledRuns: [] },
     } } as unknown as ProjectService
   const records = new Map<string, ModelingRun>()
+  const batches = new Map<string, BatchRecord>()
   const createService = () => new ModelingService(projects, { list: () => [...records.values()], put: async run => { records.set(run.id, run) } },
-    itemizationConfigSchema.parse({}), resolveProjectConfig({}), new ModelCommitQueue(), () => {})
+    itemizationConfigSchema.parse({ modelingMaxConcurrency: modelingMaxConcurrency ?? (batch ? 2 : 1) }), resolveProjectConfig({}), new ModelCommitQueue(), () => {},
+    undefined, undefined, batch ? { list: () => [...batches.values()], put: async value => { batches.set(value.id, value) } } : undefined)
   const service = createService()
   dispose.push(() => service.close())
-  const options = { edge: true, invalid: false, pause: false, dialog: false, invalidParse: false,
+  const options = { edge: true, invalid: false, pause: false, dialog: false, invalidParse: false, invalidContext: false,
     corruptRequirements: false, invalidEvidence: false, invalidDelta: false, invalidFinalContract: false,
     omit: [] as string[], failAt: undefined as ModelingStage | undefined, invalidSyntax: undefined as ModelKind | undefined,
     beforeParse: undefined as ((input: Parameters<ModelingRuntime['open']>[0]) => Promise<void>) | undefined,
-    beforeEnvironment: undefined as ((signal: AbortSignal) => Promise<void>) | undefined }
+    beforeEnvironment: undefined as ((signal: AbortSignal) => Promise<void>) | undefined,
+    review: undefined as ((input: Parameters<ModelingRuntime['open']>[0], round: number) => unknown) | undefined,
+    invalidTestFeature: undefined as string | undefined }
   const calls = { execute: [] as ModelingStage[], requirements: [] as boolean[], registry: 0, syntax: [] as ModelKind[] }
   let entered: () => void
   const waiting = new Promise<void>(resolve => { entered = resolve })
@@ -83,14 +96,24 @@ async function fixture({ parallel = false, editor = false } = {}) {
       }
     }
     const braking = run.feature.id === brakeId
-    const quote = braking ? 'Brake shall hold.' : 'Drive shall stop when Brake requests stop.'
-    const section = braking ? '3' : '2'
+    const turning = run.feature.id === steeringId
+    const quote = braking ? 'Brake shall hold.' : turning ? 'Steering shall center.' : 'Drive shall stop when Brake requests stop.'
+    const section = braking ? '3' : turning ? '4' : '2'
     await input.onSession(parallel ? `controlled-${run.id}` : 'controlled-session')
     const save = (file: string, value: unknown) => options.omit.includes(file) ? Promise.resolve() : write(`${input.directory}/${file}`, value).catch(async error => {
       if (error.code !== 'EEXIST') throw error
       await writeFile(join(root, input.directory, file), typeof value === 'string' ? value : JSON.stringify(value))
     })
     return {
+      review: async round => {
+        const name = run.operation === 'relations' ? 'relation_delta.json' : `alignment-proposal-${round}.json`
+        await save(name, options.review?.(input, round))
+      },
+      grammarEvidence: {
+        checkerSha256: sha256('test checker'), python: 'controlled',
+        grammars: (['Environment', 'ExternalScenario', 'Statechart', 'DialogMap'] as const).map(kind =>
+          ({ kind, sha256: sha256(kind), path: `test/${kind}.tx` })),
+      },
       execute: async step => {
         calls.execute.push(step)
         if (options.failAt === step) throw new ModelExecutionError('model', `Execution failed at ${step}`)
@@ -120,7 +143,7 @@ async function fixture({ parallel = false, editor = false } = {}) {
         const model = {
           Environment: ['Environment.dsl', 'Environment {\nInteraction Stop {\n}\n}'],
           ExternalScenario: ['ExternalScenarios/stop.dsl', `Scenario Stop {\nInteraction ${options.invalid ? 'Unknown' : 'Stop'};\n}`],
-          Statechart: ['Statecharts/Drive.dsl', 'Statechart Drive {\nStart Start;\n// requirement_ids: REQ-1\nTransition Stop {\nfrom: Start\nto: Stopped\n};\n}\n'],
+          Statechart: ['Statecharts/Drive.dsl', `Statechart ${batch ? run.feature.name : 'Drive'} {\nStart Start;\n// requirement_ids: REQ-1\nTransition Stop {\nfrom: Start\nto: Stopped\n};\n}\n`],
           DialogMap: ['DialogMaps/entry.dsl', 'DialogMap Entry {\nEntry Start;\nPage Home {};\n}\n'],
         }[step]
         await save(model[0]!, model[1]!)
@@ -129,6 +152,7 @@ async function fixture({ parallel = false, editor = false } = {}) {
       },
       validateRequirements: async mapped => {
         calls.requirements.push(mapped)
+        if (!mapped && options.invalidContext) throw new Error(JSON.stringify({ passed: false, errors: ['requirements[0].source_location.section does not match the heading'] }))
         if (mapped && options.invalidFinalContract) throw new Error('Invalid final DSL contract')
       },
       validateEntityRegistry: async () => {
@@ -141,6 +165,20 @@ async function fixture({ parallel = false, editor = false } = {}) {
       }, close: async () => {},
     }
   } }
+  if (batch) runtime.generateTests = async (run, _source, _signal, validate) => {
+    const base = `workbench-runs/${run.id}`
+    const context = JSON.parse(await readFile(join(root, base, 'input/requirements.json'), 'utf8'))
+    const quote = context.requirements[0].source_text
+    const bad = options.invalidTestFeature === run.feature.id
+    await write(`${base}/${testcaseWorkbook}`, 'controlled workbook bytes')
+    await write(`${base}/${testcaseMapping}`, { schema_version: '1.0', run_id: context.run_id, feature_id: context.feature_id,
+      stage: 'testcase', source_sha256: context.source.sha256, coverage: [{ requirement_id: 'REQ-1', status: 'covered',
+        artifacts: [`测试用例.xlsx#TC-1#预期结果${bad ? 1 : 2}`], assertions: ['Drive stops'], uncovered_assertions: [], reason: '' }] })
+    await write(`${base}/${testcaseProjection}`, [{ id: 'TC-1', name: '需求验证 [REQ-1]', condition: '1、触发条件：执行该需求规定的用户操作', steps: ['Drive', 'Brake'],
+      results: ['Moving', 'Drive stops'], traces: [{ location: `source.md §${context.requirements[0].source_location.section}`, text: quote }] }])
+    await write(`${base}/testcase/selfcheck_report.json`, { execution_mode: 'formal', total: 23, failed: [] })
+    await validate()
+  }
   service.setRuntime(runtime)
   const execute = async (action: ModelingAction) => modelingResultSchema.parse(await service.execute({ ...identities, ...action }))
   const start = (key = randomUUID(), selection = featureId) => execute({ action: 'start', baselineId: baseline.id, featureId: selection, requestKey: key })
@@ -148,8 +186,371 @@ async function fixture({ parallel = false, editor = false } = {}) {
     await expect.poll(() => !modelRunActive(records.get(runId)!.state) && !service.unsettled(id), { timeout: 12000 }).toBe(true)
     return records.get(runId)!
   }
-  return { root, id, featureId, brakeId, baseline, service, createService, records, options, calls, waiting, execute, start, settle, adopt, addCandidate }
+  return { root, id, featureId, brakeId, steeringId, baseline, service, createService, records, batches, runtime, options, calls, waiting, execute, start, settle, adopt, addCandidate }
 }
+
+it('parks both aligned functions for adoption, publishes independently, and retries only an invalid workbook', async () => {
+  const f = await fixture({ batch: true, parallel: true })
+  await f.adopt()
+  f.options.edge = false
+  f.options.review = () => ({ changes: [], issues: [], assertions: [] })
+  f.options.invalidTestFeature = f.brakeId
+  const selection = { baselineId: f.baseline.id, featureIds: [f.featureId, f.brakeId] }
+  expect(await f.execute({ ...selection, action: 'preview-batch' })).toMatchObject({ modelingMaxConcurrency: 2 })
+  const command = { ...selection, action: 'start-batch' as const, requestKey: randomUUID() }
+  const batchId = (await f.execute(command)).acceptedBatchId!
+  const batch = () => f.batches.get(batchId)!
+  expect((await f.execute(command)).acceptedBatchId).toBe(batchId)
+  await expect.poll(() => batch().items.map(item => item.state), { timeout: 12000 }).toEqual(['waiting', 'waiting'])
+  expect([...f.records.values()].filter(run => run.operation === 'tests')).toHaveLength(0)
+  for (const item of batch().items) {
+    const run = f.records.get(item.runId!)!
+    expect((await f.execute({ action: 'apply-alignment', runId: run.id, publication: run.review!.publication })).ok).toBe(true)
+  }
+  await expect.poll(() => batch().items.map(item => item.state), { timeout: 12000 }).toEqual(['succeeded', 'failed'])
+  const [good, bad] = batch().items
+  const result = await f.execute({ action: 'testcase-result', runId: good!.runId! })
+  expect(result.testcaseReport?.coverage[0]?.assertions[0]?.index).toBe(2)
+  expect((await f.execute({ action: 'testcase-download', runId: bad!.runId! })).ok).toBe(false)
+  const store = new ModelingStore(f.root, f.id, 10_000_000)
+  const originalPublication = await store.read()
+  const before = f.calls.execute.length
+  f.options.invalidTestFeature = undefined
+  expect((await f.execute({ action: 'retry-batch-feature', batchId, featureId: f.brakeId, requestKey: randomUUID() })).ok).toBe(true)
+  await expect.poll(() => batch().items.map(item => item.state), { timeout: 8000 }).toEqual(['succeeded', 'succeeded'])
+  expect(batch().items[0]?.runId).toBe(good!.runId)
+  expect(f.calls.execute).toHaveLength(before)
+  expect(await store.read()).toEqual(originalPublication)
+  const regenerate = await f.execute({ action: 'start-tests', baselineId: f.baseline.id, featureId: f.featureId,
+    modelRunId: good!.alignmentRunId!, requestKey: randomUUID() })
+  expect(regenerate.ok).toBe(true)
+  await expect.poll(() => f.batches.get(regenerate.acceptedBatchId!)?.items[0]?.state).toBe('succeeded')
+  expect(await store.read()).toEqual(originalPublication)
+}, 15000)
+
+it.each(['standalone', 'batch'])('reparses a %s context blocker with the verified diagnostic and preserves the adoption gate', async mode => {
+  const f = await fixture({ batch: mode === 'batch' })
+  await f.adopt()
+  f.options.invalidContext = true
+  f.options.review = () => ({ changes: [], issues: [], assertions: [] })
+  let notes: string[] | undefined
+  f.options.beforeParse = async input => {
+    if (!input.repairNotes) return
+    notes = input.repairNotes
+    f.options.invalidContext = false
+  }
+  const requestKey = randomUUID()
+  let blocked: ModelingRun
+  if (mode === 'batch') {
+    const started = await f.execute({ action: 'start-batch', requestKey, baselineId: f.baseline.id, featureIds: [f.featureId] })
+    const batch = () => f.batches.get(started.acceptedBatchId!)!.items[0]!
+    await expect.poll(() => batch().state, { timeout: 12000 }).toBe('blocked')
+    blocked = f.records.get(batch().runId!)!
+    expect((await f.execute({ action: 'start-repair', rebuild: true, runId: blocked.id, requestKey: randomUUID() })).ok).toBe(true)
+    await expect.poll(() => batch().state, { timeout: 12000 }).toBe('waiting')
+  } else {
+    const modeled = await f.settle((await f.start()).acceptedRunId!)
+    const alignment = await f.execute({ action: 'start-alignment', requestKey, baselineId: f.baseline.id, featureId: f.featureId,
+      input: { modelRunId: modeled.id, revisionId: null } })
+    blocked = await f.settle(alignment.acceptedRunId!)
+    const repaired = await f.execute({ action: 'start', requestKey: randomUUID(), baselineId: f.baseline.id, featureId: f.featureId, repairRunId: blocked.id })
+    await f.settle(repaired.acceptedRunId!)
+  }
+  expect(blocked.review?.passed).toBe(false)
+  expect(notes).toEqual(['requirements[0].source_location.section does not match the heading'])
+  const history = (await f.execute({ action: 'inspect' })).runs!
+  expect(history.filter(row => row.repairKind === 'rebuild')).toHaveLength(1)
+  expect(history.filter(row => row.repairKind === 'rebuild-review')).toHaveLength(mode === 'batch' ? 1 : 0)
+  expect(history.find(row => row.id === blocked.id)?.repairKind).toBeUndefined()
+  expect((await f.execute({ action: 'apply-alignment', runId: blocked.id, publication: blocked.review!.publication })).problem).toBe('validation')
+  expect([...f.records.values()].filter(run => run.operation === 'tests')).toHaveLength(0)
+}, 20000)
+
+it.each(['dsl', 'context'])('uses both registered reports for automatic Agent repair of a %s blocker', async kind => {
+  const f = await fixture({ batch: true })
+  await f.adopt()
+  const context = kind === 'context'
+  f.options.invalidContext = context
+  f.options.invalidEvidence = !context
+  const files = ['alignment_result.json', 'alignment_report.md']
+  const modelAgentStages: string[] = []
+  const firstOpen = f.runtime.open.bind(f.runtime)
+  let blocked: ModelingRun
+  f.runtime.open = async input => {
+    if (input.repairReports?.length) {
+      expect(input.repairReports.map(path => path.split('/').at(-1))).toEqual(files)
+      for (const path of input.repairReports) {
+        expect(input.allowedReads).toContain(path)
+        expect(await readFile(join(f.root, path))).toEqual(await readFile(join(f.root, 'workbench-runs', blocked.id, path.split('/').at(-1)!)))
+      }
+      modelAgentStages.push(input.run.operation ?? 'dsl')
+      if (input.run.operation === 'alignment') f.options.invalidContext = false
+    }
+    return firstOpen(input)
+  }
+  f.options.review = input => ({ changes: [], issues: [], assertions: input.repairReports?.length ? [{
+    requirement_id: 'REQ-1', result: 'Drive stops', file: 'Statecharts/Drive.dsl', element: 'Stop', code: 'to: Stopped',
+  }] : [] })
+  let fullBatchId: string | undefined
+  if (context) {
+    fullBatchId = (await f.execute({ action: 'start-batch', featureIds: [f.featureId], baselineId: f.baseline.id, requestKey: randomUUID() })).acceptedBatchId!
+    const item = () => f.batches.get(fullBatchId!)!.items[0]!
+    await expect.poll(() => item(), { timeout: 12000 }).toMatchObject({ state: 'blocked' })
+    blocked = f.records.get(item().runId!)!
+  } else {
+    const model = await f.settle((await f.start()).acceptedRunId!)
+    const attempt = await f.execute({ action: 'start-alignment', featureId: f.featureId, baselineId: f.baseline.id, requestKey: randomUUID(),
+      input: { modelRunId: model.id, revisionId: null } })
+    blocked = await f.settle(attempt.acceptedRunId!)
+  }
+  expect(blocked.review?.passed).toBe(false)
+  const action = { action: 'start-repair' as const, runId: blocked.id, requestKey: randomUUID() }
+  const started = await f.execute(action)
+  expect(started.ok).toBe(true)
+  const batchId = started.acceptedBatchId!
+  if (fullBatchId) expect(batchId).toBe(fullBatchId)
+  expect((await f.execute(action)).acceptedBatchId).toBe(batchId)
+  const item = () => f.batches.get(batchId)!.items[0]!
+  await expect.poll(() => item(), { timeout: 12000 }).toMatchObject({ state: 'waiting' })
+  expect(modelAgentStages).toEqual(['alignment'])
+  const checked = f.records.get(item().runId!)!
+  expect(checked.repairRunId).toBe(blocked.id)
+  expect((await f.execute({ action: 'inspect' })).runs?.find(row => row.id === checked.id)?.repairKind).toBe('local')
+  expect(checked.review?.passed).toBe(true)
+  expect([...f.records.values()].some(run => run.operation === 'tests')).toBe(false)
+  const generate = { action: 'apply-alignment' as const, runId: checked.id, publication: checked.review!.publication, generateTests: true }
+  const adopted = await f.execute(generate)
+  expect(adopted.ok, adopted.detail).toBe(true)
+  expect((await f.execute(generate)).acceptedBatchId).toBe(adopted.acceptedBatchId)
+  await expect.poll(() => f.batches.get(adopted.acceptedBatchId!)?.items[0]?.state, { timeout: 10000 }).toBe('succeeded')
+  expect([...f.records.values()].filter(run => run.operation === 'tests').map(run => run.testModelRunId)).toEqual([checked.id])
+}, 20000)
+
+it('carries a syntax-invalid repair candidate through the next rounds and blocks adoption until validation passes', async () => {
+  const f = await fixture({ batch: true })
+  await f.adopt()
+  f.options.invalidEvidence = true
+  const parent = await f.settle((await f.start()).acceptedRunId!)
+  f.options.review = () => ({ changes: [], assertions: [], issues: [] })
+  const first = await f.settle((await f.execute({ action: 'start-alignment', featureId: f.featureId, baselineId: f.baseline.id,
+    input: { modelRunId: parent.id, revisionId: null }, requestKey: randomUUID() })).acceptedRunId!)
+  const open = f.runtime.open.bind(f.runtime)
+  const file = 'Statecharts/Drive.dsl'
+  const snapshots: string[] = []
+  f.runtime.open = async input => {
+    const agent = await open(input)
+    if (!input.run.repairRunId) return agent
+    agent.validateSyntax = async models => {
+      if (models.some(model => model.text.includes('to: ?'))) throw new Error('Invalid target')
+    }
+    agent.review = async (round, context) => {
+      const path = context.files.find(path => path.endsWith(file))!
+      snapshots.push(await readFile(join(f.root, path), 'utf8'))
+      const revision = { changes: round === 1 ? [{ file, requirementId: 'REQ-1', quote: 'Drive shall stop',
+        before: 'to: Stopped', after: 'to: ?' }] : [], issues: [], assertions: [] }
+      const refs = await context.apply!(revision)
+      if (round === 1) expect(await readFile(join(f.root, refs[0]!.path), 'utf8')).toContain('to: ?')
+      await writeOwned(f.root, `${input.directory}/alignment-proposal-${round}.json`, JSON.stringify(revision))
+    }
+    return agent
+  }
+  const start = await f.execute({ action: 'start-repair', runId: first.id, requestKey: randomUUID() })
+  const item = () => f.batches.get(start.acceptedBatchId!)!.items[0]!
+  await expect.poll(() => item().state, { timeout: 12000 }).toBe('blocked')
+  const run = f.records.get(item().runId!)!
+  expect(snapshots.map(text => text.includes('to: ?'))).toEqual([false, true, true])
+  expect(run.review).toMatchObject({ passed: false, changes: 1 })
+  expect(await readFile(join(f.root, 'workbench-runs', run.id, 'model', file), 'utf8')).toContain('to: ?')
+  expect(await readFile(join(f.root, 'workbench-runs', parent.id, 'model', file), 'utf8')).toContain('to: Stopped')
+  expect((await f.execute({ action: 'apply-alignment', runId: run.id, publication: run.review!.publication })).problem).toBe('validation')
+})
+
+it('persists an evidence edit before tool return and replays its journal after a Host interruption', async () => {
+  const f = await fixture({ batch: true })
+  await f.adopt()
+  const parent = await f.settle((await f.start()).acceptedRunId!)
+  const open = f.runtime.open.bind(f.runtime)
+  let edits = 0
+  f.runtime.open = async input => {
+    const agent = await open(input)
+    if (!input.run.repairRunId) {
+      agent.validateRequirements = async () => { throw new Error(JSON.stringify({ errors: ['requirements[0].evidence invalid'] })) }
+    }
+    agent.proposeLocalRepair = async (_rows, _missing, _files, _diagnostics, apply) => {
+      edits++
+      const quote = 'Drive shall stop when Brake requests stop.'
+      const revision = { patches: [{ requirement_id: 'REQ-1', source_text: quote, evidence: [{ expected_result: 'Drive stops',
+        source_quote: quote, start_line: 2, end_line: 2 }] }], models: [], unresolved: [] }
+      const refs = await apply!(revision)
+      const bytes = await readFile(join(f.root, refs[0]!.path))
+      expect(sha256(bytes)).toBe(refs[0]!.sha256)
+      expect(JSON.parse(bytes.toString()).requirements[0].evidence).toHaveLength(1)
+      return revision
+    }
+    return agent
+  }
+  f.options.review = () => ({ changes: [], assertions: [], issues: [] })
+  const first = await f.settle((await f.execute({ action: 'start-alignment', featureId: f.featureId, baselineId: f.baseline.id,
+    input: { modelRunId: parent.id, revisionId: null }, requestKey: randomUUID() })).acceptedRunId!)
+  const started = await f.execute({ action: 'start-repair', runId: first.id, requestKey: randomUUID() })
+  const item = () => f.batches.get(started.acceptedBatchId!)!.items[0]!
+  await expect.poll(() => ['waiting', 'blocked'].includes(item().state), { timeout: 10000 }).toBe(true)
+  expect(edits).toBe(1)
+  const saved = f.records.get(item().runId!)!
+  expect(saved.review?.requirementChanges).toBe(1)
+  await f.service.close()
+  f.records.set(saved.id, { ...saved, state: 'running', review: undefined, artifacts: [] })
+  const restarted = f.createService()
+  try {
+    await restarted.recover()
+    restarted.setRuntime(f.runtime)
+    const batch = f.batches.get(started.acceptedBatchId!)!
+    f.batches.set(batch.id, { ...batch, items: [{ ...item(), state: 'interrupted' }] })
+    const retry = await restarted.execute({ ...identities, action: 'retry-batch-feature', batchId: batch.id, featureId: f.featureId, requestKey: randomUUID() })
+    expect(retry.ok, retry.detail).toBe(true)
+    await expect.poll(() => ['waiting', 'blocked'].includes(item().state), { timeout: 10000 }).toBe(true)
+    expect(f.records.get(item().runId!)!.review?.requirementChanges).toBe(1)
+    expect(edits).toBe(1)
+  } finally { await restarted.close() }
+})
+
+it('runs three explicitly requested Agent repairs when the regular modeling limit is one', async () => {
+  const f = await fixture({ batch: true, parallel: true, steering: true, modelingMaxConcurrency: 1 })
+  await f.adopt()
+  f.options.invalidContext = true
+  f.options.edge = false
+  f.options.review = () => ({ changes: [], issues: [], assertions: [] })
+  const reviews: ModelingRun[] = []
+  for (const featureId of [f.featureId, f.brakeId, f.steeringId]) {
+    const parent = await f.settle((await f.start(randomUUID(), featureId)).acceptedRunId!)
+    const started = await f.execute({ action: 'start-alignment', baselineId: f.baseline.id, featureId,
+      requestKey: randomUUID(), input: { modelRunId: parent.id, revisionId: null } })
+    reviews.push(await f.settle(started.acceptedRunId!))
+  }
+  expect(reviews.every(run => run.review?.passed === false)).toBe(true)
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  const parsing = new Set<string>()
+  const open = f.runtime.open.bind(f.runtime)
+  f.runtime.open = async input => {
+    const agent = await open(input)
+    if (input.repairReports?.length) {
+      parsing.add(input.run.id)
+      await held
+      f.options.invalidContext = false
+    }
+    return agent
+  }
+  try {
+    const repairs = await Promise.all(reviews.map(run => f.execute({ action: 'start-repair', runId: run.id, requestKey: randomUUID() })))
+    expect(repairs.map(result => result.ok)).toEqual([true, true, true])
+    await expect.poll(() => parsing.size, { timeout: 5000 }).toBe(3)
+    const active = [...parsing].map(id => f.records.get(id)!)
+    expect(active.map(run => run.state)).toEqual(['running', 'running', 'running'])
+    expect(new Set(active.map(run => run.executionSessionId)).size).toBe(3)
+    expect(active.every(run => !!run.executionSessionId)).toBe(true)
+    expect((await f.execute({ action: 'start-repair', runId: reviews[0]!.id, requestKey: randomUUID() })).problem).toBe('unsettled')
+    release()
+    const item = (id: string) => f.batches.get(id)!.items[0]!
+    await expect.poll(() => repairs.map(result => item(result.acceptedBatchId!).state), { timeout: 8000 }).toEqual(['waiting', 'waiting', 'waiting'])
+    for (const repair of repairs) {
+      const ready = f.records.get(item(repair.acceptedBatchId!).runId!)!
+      expect((await f.execute({ action: 'apply-alignment', runId: ready.id, publication: ready.review!.publication })).ok).toBe(true)
+    }
+    await expect.poll(() => repairs.map(result => item(result.acceptedBatchId!).state)).toEqual(['succeeded', 'succeeded', 'succeeded'])
+  } finally { release() }
+}, 20000)
+
+it('reviews relationships before merging and retains a confirmed contribution on remodeling', async () => {
+  const f = await fixture()
+  await f.adopt()
+  f.options.edge = false
+  const store = new ModelingStore(f.root, f.id, 10_000_000)
+  f.options.review = () => ({
+    schema_version: '2.0', source_function: 'Drive',
+    relations: [
+      { source: 'Drive', target: 'Brake', relation_type: 'dependency', is_inferred: false,
+        evidence: [{ section_id: '2', text: 'Drive shall stop when Brake requests stop.' }] },
+      { source: 'Drive', target: 'Unknown', relation_type: 'dependency', is_inferred: false,
+        evidence: [{ section_id: '2', text: 'Drive shall stop when Brake requests stop.' }] },
+    ],
+  })
+  const command = { action: 'start-relations' as const, baselineId: f.baseline.id, featureId: f.featureId, requestKey: randomUUID() }
+  const started = await f.execute(command)
+  expect((await f.execute(command)).acceptedRunId).toBe(started.acceptedRunId)
+  const checked = await f.settle(started.acceptedRunId!)
+  expect(checked.review).toMatchObject({ passed: true, changes: 1, issues: 1, publication: 0 })
+  expect(await store.read()).toBeUndefined()
+  const apply = { action: 'apply-relations' as const, runId: checked.id, publication: 0 }
+  expect((await f.execute(apply)).runs?.find(item => item.id === checked.id)?.reviewApplied).toBe(true)
+  expect((await f.execute(apply)).ok).toBe(true)
+  expect((await store.read())?.revision).toBe(1)
+  const modeled = await f.start()
+  await f.settle(modeled.acceptedRunId!)
+  const latest = (await store.read())!
+  expect(latest.reviewedRelations?.map(entry => entry.runId)).toEqual([checked.id])
+  const relations = JSON.parse((await store.verified(latest.relations)).toString()).relations
+  expect(relations).toEqual([expect.objectContaining({ relation_type: 'inclusion' }),
+    expect.objectContaining({ source: 'Drive', target: 'Brake', relation_type: 'dependency' })])
+})
+
+it('binds alignment to verified files, blocks uncovered assertions, and requires explicit adoption', async () => {
+  const f = await fixture({ editor: true })
+  await f.adopt()
+  f.options.invalidEvidence = true
+  const original = await f.settle((await f.start()).acceptedRunId!)
+  const store = new ModelingStore(f.root, f.id, 10_000_000)
+  const select = { action: 'start-alignment' as const, baselineId: f.baseline.id, featureId: f.featureId,
+    input: { modelRunId: original.id, revisionId: null } }
+  f.options.review = () => ({ changes: [], issues: [], assertions: [] })
+  const blocked = await f.settle((await f.execute({ ...select, requestKey: randomUUID() })).acceptedRunId!)
+  expect(blocked.review).toMatchObject({ passed: false, issues: 1 })
+  expect((await f.execute({ action: 'apply-alignment', runId: blocked.id, publication: 1 })).problem).toBe('validation')
+  f.options.review = () => ({ changes: [], issues: [], assertions: [{
+    requirement_id: 'REQ-1', result: 'Drive stops', file: 'Statecharts/Drive.dsl', element: 'Stop', code: 'to: Stopped',
+  }] })
+  const checked = await f.settle((await f.execute({ ...select, requestKey: randomUUID() })).acceptedRunId!)
+  expect(checked.review).toMatchObject({ passed: true, publication: 1 })
+  expect((await store.read())?.models[0]?.runId).toBe(original.id)
+  expect((await f.execute({ action: 'apply-alignment', runId: checked.id, publication: 0 })).problem).toBe('conflict')
+  const apply = { action: 'apply-alignment' as const, runId: checked.id, publication: 1 }
+  expect((await f.execute(apply)).runs?.find(item => item.id === checked.id)?.alignmentReady).toBe(true)
+  expect((await f.execute(apply)).ok).toBe(true)
+  expect((await store.read())?.revision).toBe(2)
+  expect((await store.read())?.models[0]?.artifacts.some(item => /\/(?:rounds|input\/selected)\//.test(item.path))).toBe(false)
+  const artifact = checked.artifacts.find(item => item.path.endsWith('/model/Environment.dsl'))!
+  await writeFile(join(f.root, artifact.path), 'Externally edited')
+  expect((await f.execute({ action: 'inspect' })).runs?.find(item => item.id === checked.id))
+    .toMatchObject({ stale: true, alignmentReady: false })
+  const next = await f.addCandidate()
+  await f.adopt(next)
+  const stale = (await f.execute({ action: 'inspect' })).runs?.find(item => item.id === checked.id)
+  expect(stale).toMatchObject({ stale: true, alignmentReady: false })
+})
+
+it('leaves a concurrent publication intact and requires a new relationship review before merging', async () => {
+  const f = await fixture({ parallel: true })
+  await f.adopt()
+  f.options.review = () => ({
+    schema_version: '2.0', source_function: 'Drive',
+    relations: [{ source: 'Drive', target: 'Brake', relation_type: 'dependency', is_inferred: false,
+      evidence: [{ section_id: '2', text: 'Drive shall stop when Brake requests stop.' }] }],
+  })
+  const review = () => f.execute({ action: 'start-relations', baselineId: f.baseline.id, featureId: f.featureId, requestKey: randomUUID() })
+  const first = await f.settle((await review()).acceptedRunId!)
+  await f.settle((await f.start(randomUUID(), f.brakeId)).acceptedRunId!)
+  expect((await f.execute({ action: 'apply-relations', runId: first.id, publication: 0 })).problem).toBe('conflict')
+  const rerun = await f.settle((await review()).acceptedRunId!)
+  expect(rerun.review).toMatchObject({ publication: 1, passed: true })
+  expect((await f.execute({ action: 'apply-relations', runId: rerun.id, publication: 1 })).ok).toBe(true)
+  const store = new ModelingStore(f.root, f.id, 10_000_000)
+  const publication = (await store.read())!
+  const combined = JSON.parse((await store.verified(publication.relations)).toString())
+  expect(combined.relations).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: 'Drive', target: 'Brake' }),
+    expect.objectContaining({ source: 'Brake', target: 'Drive' }),
+  ]))
+})
 
 it('stores separate editor revisions, preserves originals and adopts with publication CAS', async () => {
   const convert = vi.spyOn(ModelEditorConverter.prototype, 'sync').mockImplementation(async (_kind, _grammar, draft) =>
@@ -162,6 +563,9 @@ it('stores separate editor revisions, preserves originals and adopts with public
     expect(run.state).toBe('succeeded')
     const file = 'Statecharts/Drive.dsl'
     const query = { runId: run.id, revisionId: null, file }
+    const index = (await f.execute({ action: 'editor-index', runId: run.id, revisionId: null })).editor!
+    expect(index.files).toContain(file)
+    expect(index.text).toBeUndefined()
     const original = (await f.execute({ ...query, action: 'editor-open' })).editor!
     expect(original.languageServiceUrl).toBe('ws://127.0.0.1:3000')
     const converted = await f.execute({ ...query, action: 'editor-convert', hash: original.hash!,
@@ -179,6 +583,8 @@ it('stores separate editor revisions, preserves originals and adopts with public
     expect(saves.find(result => !result.ok)?.problem).toBe('conflict')
     const saved = saves.find(result => result.ok)!.editor!
     const revisionId = saved.revision!.id
+    const savedIndex = await f.execute({ action: 'editor-index', runId: run.id, revisionId })
+    expect(savedIndex.editor).toMatchObject({ map: saved.map, files: index.files, review: saved.review })
     expect(saved.review).toEqual(['REQ-1'])
     expect(JSON.parse(saved.map!).coverage[0]).toMatchObject({ status: 'missing', artifacts: ['Statecharts/Drive.dsl#Drive'], uncovered_assertions: ['Drive stops'] })
     expect(await readFile(join(f.root, saved.revision!.path, 'model', file), 'utf8')).toBe(text)
@@ -494,7 +900,7 @@ it('waits for cancellation and reconciles an orphan without publishing its files
   expect(await new ModelingStore(f.root, f.id, 1_000_000).read()).toBeUndefined()
 }, 30000)
 
-it('runs two feature sessions concurrently, combines their publications and flags changed relation context', async () => {
+it('rejects a concurrent publication when the winning contribution changes the other feature’s relationship inputs', async () => {
   const f = await fixture({ parallel: true })
   await f.adopt()
   const entered = new Set<string>()
@@ -517,14 +923,15 @@ it('runs two feature sessions concurrently, combines their publications and flag
     expect((await f.start()).problem).toBe('unsettled')
   } finally { release() }
   const completed = await Promise.all(runIds.map(f.settle))
-  for (const result of completed) expect(result.state, result.detail).toBe('succeeded')
+  const winner = completed.find(row => row.state === 'succeeded')
+  expect(winner).toBeDefined()
+  expect(completed.find(row => row.state === 'failed')).toMatchObject({ problem: 'conflict', detail: 'Relations used by this feature changed' })
   const publication = await new ModelingStore(f.root, f.id, 1_000_000).read()
-  expect(publication?.revision).toBe(2)
-  expect(publication?.models.map(model => model.runId).sort()).toEqual(runIds.sort())
+  expect(publication?.revision).toBe(1)
+  expect(publication?.models.map(model => model.runId)).toEqual([winner!.id])
   const relations = JSON.parse(await readFile(join(f.root, publication!.relations.path), 'utf8'))
-  expect(relations.contributions).toHaveLength(2)
-  expect(relations.relations).toHaveLength(3)
-  expect((await f.execute({ action: 'inspect' })).runs?.every(run => run.stale)).toBe(true)
+  expect(relations.contributions).toHaveLength(1)
+  expect(relations.relations).toHaveLength(2)
 }, 30000)
 
 it('cancels one concurrent feature while the other finishes and publishes', async () => {
@@ -545,6 +952,63 @@ it('cancels one concurrent feature while the other finishes and publishes', asyn
   const published = await new ModelingStore(f.root, f.id, 1_000_000).read()
   expect(published?.models.map(model => model.featureId)).toEqual([f.brakeId])
 }, 30000)
+
+it('recovers a failed commit once after an unrelated publication and reconciles it after restart', async () => {
+  const f = await fixture({ parallel: true, editor: true })
+  await f.adopt()
+  f.options.edge = false
+  const store = new ModelingStore(f.root, f.id, 1_000_000)
+  const blocked = vi.spyOn(ModelingStore.prototype, 'publish').mockResolvedValueOnce(false)
+  let failed: ModelingRun
+  try { failed = await f.settle((await f.start()).acceptedRunId!) }
+  finally { blocked.mockRestore() }
+  expect(failed).toMatchObject({ state: 'failed', stage: 'publish' })
+  const other = await f.settle((await f.start(randomUUID(), f.brakeId)).acceptedRunId!)
+  const previous = await store.read()
+  expect(previous?.runId).toBe(other.id)
+  const calls = [...f.calls.execute]
+  const request = { action: 'recover-publication' as const, runId: failed.id, requestKey: randomUUID(), acceptIdentities: [] }
+  const [a, b] = await Promise.all([f.execute(request), f.execute({ ...request, requestKey: randomUUID() })])
+  expect(a.ok, a.detail).toBe(true)
+  expect(b.acceptedRunId).toBe(a.acceptedRunId)
+  const result = f.records.get(a.acceptedRunId!)!
+  expect(result).toMatchObject({ state: 'succeeded', recoveredFrom: failed.id, requirementsRunId: failed.id })
+  expect(result.artifacts.some(ref => ref.path.includes('/validators/'))).toBe(true)
+  expect((await store.read())?.models).toContainEqual(previous!.models[0])
+  expect(await store.readRevision(2)).toMatchObject({ runId: result.id })
+  expect(f.calls.execute).toEqual(calls)
+  expect(f.records.get(failed.id)).toEqual(failed)
+  for (const ref of failed.artifacts) await store.verified(ref)
+  f.records.set(result.id, { ...result, state: 'running', stage: 'publish' })
+  const restarted = f.createService()
+  try {
+    await restarted.recover()
+    expect(f.records.get(result.id)?.state).toBe('succeeded')
+  } finally { await restarted.close() }
+})
+
+it.each(['artifact', 'editor'])('blocks recovery after the registered %s changes', async change => {
+  const f = await fixture()
+  await f.adopt()
+  const initial = await f.settle((await f.start()).acceptedRunId!)
+  const store = new ModelingStore(f.root, f.id, 1_000_000)
+  const blocked = vi.spyOn(ModelingStore.prototype, 'publish').mockResolvedValueOnce(false)
+  let failed: ModelingRun
+  try { failed = await f.settle((await f.start()).acceptedRunId!) }
+  finally { blocked.mockRestore() }
+  const prev = (await store.read())!
+  if (change === 'artifact') {
+    await writeFile(join(f.root, 'workbench-runs', failed.id, 'validation.json'), '{}')
+  } else {
+    const writer = randomUUID()
+    f.records.set(writer, { ...initial, id: writer })
+    await store.publish(1, { ...prev, revision: 2, runId: writer, models: [{ ...prev.models[0]!, editorRevisionId: randomUUID() }] }, async () => {})
+  }
+  const before = await store.read()
+  const result = await f.execute({ action: 'recover-publication', runId: failed.id, requestKey: randomUUID(), acceptIdentities: [] })
+  expect(result.problem).toBe(change === 'artifact' ? 'changed' : 'conflict')
+  expect(await store.read()).toEqual(before)
+})
 
 it('rejects a relation revision that changed after admission and leaves its winning publication intact', async () => {
   const f = await fixture()

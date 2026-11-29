@@ -35,7 +35,7 @@ export type EditorRender = z.infer<typeof editorRender>
 export const editorResult = z.object({
   file: editorFile.optional(), text: editorText.optional(), hash: editorHash.optional(),
   graph: editorGraph.optional(), render: editorRender.optional(), languageServiceUrl: z.string().optional(), layout: editorLayout.optional(),
-  revisions: z.array(revision).optional(), latest: editorId.nullable().optional(),
+  files: z.array(editorFile).optional(), revisions: z.array(revision).optional(), latest: editorId.nullable().optional(),
   adopted: editorId.nullable().optional(), publication: z.number().int().nonnegative().optional(),
   revision: revision.optional(), map: z.string().optional(), review: z.array(z.string()).optional(),
 }).strict()

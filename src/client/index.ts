@@ -59,8 +59,6 @@ function install(ctx: Context): void {
     yield ctx.slots.register(
       { name: 'sidebar.right.pane.tab', key: WORKBENCH_ID, children: workbenchChildren,
         inject: (sessionId) => ({ sessionId, draftChanged: (key, dirty, signal) => drafts.update(key, dirty, signal), hooks: { workbench: data.source(sessionId) },
-          start: (operation, scope, scenario) => { data.start(sessionId, operation, scope, scenario) },
-          act: (id, action) => data.act(id, action),
           itemization: async request => {
             const snapshot = data.source(sessionId).getSnapshot()
             if (snapshot.phase !== 'ready' || !snapshot.workspace) return { ok: false, problem: 'unbound' }

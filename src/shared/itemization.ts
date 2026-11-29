@@ -1,8 +1,8 @@
 /** Immutable itemization references. Material versions and generated candidates have separate identities. */
 import { z } from 'zod'
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { RunId } from './workflow.ts'
 
+export type RunId = Branded<'WorkbenchRunId'>
 export type MaterialVersionId = Branded<'WorkbenchMaterialVersionId'>
 export type CandidateId = Branded<'WorkbenchCandidateId'>
 const materialId = z.string().uuid().transform(value => value as MaterialVersionId)

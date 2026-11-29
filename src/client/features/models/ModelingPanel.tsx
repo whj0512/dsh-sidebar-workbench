@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, IconChevronDownOutlineRegular, Input, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import { modelKinds, modelRunActive, modelRunDeletable, modelRunUnsettled, modelingStages, type ModelProblem, type ModelingAction, type ModelingResult, type ModelingRunView } from '../../../shared/modeling-api.ts'
+import { modelKinds, modelRunActive, modelRunDeletable, modelRunUnsettled, type ModelKind, type ModelProblem, type ModelingAction, type ModelingResult, type ModelingRunView } from '../../../shared/modeling-api.ts'
 import type { View } from '../../state/view-store.ts'
 import type { EditorResult } from '../../../shared/model-editor.ts'
 import { ModelFileEditor } from './ModelFileEditor.tsx'
+import { AlignmentRunDetails } from './AlignmentRunDetails.tsx'
+import { DslRunDetails } from './DslRunDetails.tsx'
+import { RelationRunDetails } from './RelationRunDetails.tsx'
+import { alignmentReviewStatus, relationReviewStatus, repairDescriptions, runHistoryTitle, runPresentation, runStateLabel } from './modeling-run-presentation.ts'
+import { RunTaskFrame, type RunDetailsProps } from './RunTaskFrame.tsx'
+import { BatchQueue, TestcasePanel } from './TestcasePanel.tsx'
 import css from './ModelingPanel.module.css'
 
 type Props = {
@@ -15,16 +21,22 @@ type Props = {
   openFile: (path: string) => void
   openSession?: (id: string) => void
 }
-type Mapped = { requirement_id: string; status: string; artifacts: string[]; assertions: string[]; uncovered_assertions: string[]; reason: string }
+type Mapped = { requirement_id: string; status: 'covered' | 'partial' | 'missing' | 'non_testable' | 'external_dependency' | 'deferred'; artifacts: string[]; assertions: string[]; uncovered_assertions: string[]; reason: string }
 type Requirement = { requirement_id: string; source_text: string; source_location: { section: string; start_line: number; end_line: number } }
 type StartFailure = { id: string; feature: string; problem: ModelProblem; detail?: string }
+type AlignmentInput = Extract<ModelingAction, { action: 'start-alignment' }>['input']
+type ReviewCommand = { action: 'start-relations'; featureId: string } | { action: 'start-alignment'; featureId: string; input: AlignmentInput }
+type StartRelations = (featureId: string) => void
+type StartAlignment = (featureId: string, input: AlignmentInput) => void
 const RECENT_RUN_COUNT = 5
-const modelLocation: Record<string, string> = {
+const modelLocation: Record<ModelKind, string> = {
   Environment: 'Environment.dsl', ExternalScenario: 'ExternalScenarios/', Statechart: 'Statecharts/', DialogMap: 'DialogMaps/',
 }
 
 function latest(results: ModelingResult | undefined, feature: string | undefined): ModelingRunView | undefined {
-  return results?.runs?.find(run => run.feature.id === feature && !run.stale) ?? results?.runs?.find(run => run.feature.id === feature)
+  const models = results?.runs?.filter(run => run.feature.id === feature &&
+    (run.operation === undefined || run.operation === 'alignment' && run.reviewApplied))
+  return models?.find(run => run.currentModel) ?? models?.find(run => !run.stale) ?? models?.[0]
 }
 
 export function ModelingPanel({ t, view, change, remote, openFile, openSession }: Props) {
@@ -35,6 +47,7 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
   const [deleteTarget, setDeleteTarget] = useState<string>()
   const [deleteError, setDeleteError] = useState<ModelingResult>()
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [batchPreview, setBatchPreview] = useState<{ signature: string; rows: NonNullable<ModelingResult['batchPreview']>; limit: number }>()
   const requestKeys = useRef(new Map<string, string>())
   const pending = useRef(false)
   const latestRead = useRef(0)
@@ -117,10 +130,75 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
   const selectedIds = view.modelingSelection?.baselineId === baseline?.id ? view.modelingSelection?.featureIds ?? [] : []
   const selection = new Set(selectedIds)
   const selected = result?.features?.filter(feature => selection.has(feature.id) && !blocked.has(feature.id)) ?? []
-  const run = runs.find(run => run.id === view.modelingRun) ?? runs.find(run => modelRunActive(run.state)) ?? runs[0]
+  const batches = result?.batches ?? []
+  const focusedBatch = view.page === 'modeling-run' ? batches.find(row => row.id === view.modelingBatch) : undefined
+  const focusedItem = focusedBatch?.items.find(item => item.featureId === view.modelingFeature) ?? focusedBatch?.items[0]
+  const selectedRunId = view.modelingRun ?? focusedItem?.runId
+  const run = runs.find(run => run.id === selectedRunId) ?? runs.find(run => modelRunActive(run.state)) ?? runs[0]
   const problem = error ?? (result?.ok === false ? result : undefined)
   const search = view.modelingSearch ?? ''
   const filter = view.modelingFilter ?? 'all'
+  const submitReview = (command: ReviewCommand) => {
+    if (!baseline || blocked.has(command.featureId)) return
+    void mutate(async (send, isCurrent) => {
+      const signature = JSON.stringify([baseline.id, command])
+      const requestKey = requestKeys.current.get(signature) ?? crypto.randomUUID()
+      requestKeys.current.set(signature, requestKey)
+      const response = await send({ ...command, baselineId: baseline.id, requestKey })
+      if (!isCurrent()) return
+      if (!response.ok || !response.acceptedRunId) {
+        setError(response.ok ? { ok: false, problem: 'host-upgrade-required' } : response)
+        return
+      }
+      requestKeys.current.delete(signature)
+      setResult(response)
+      change({ page: 'modeling-run', modelingRun: response.acceptedRunId, modelingFeature: command.featureId })
+    })
+  }
+  const startRelations: StartRelations = featureId => submitReview({ action: 'start-relations', featureId })
+  const startAlignment: StartAlignment = (featureId, input) => submitReview({ action: 'start-alignment', featureId, input })
+  const selectedModel = selected.length === 1 ? latest(result, selected[0]?.id) : undefined
+  const workflowBatches = batches.filter(row => row.operation !== 'repair')
+  const batch = workflowBatches.find(row => row.id === view.modelingBatch) ?? workflowBatches[0]
+  const featureIds = result?.features?.filter(feature => selection.has(feature.id)).map(feature => feature.id) ?? []
+  const previewSignature = JSON.stringify([baseline?.id, featureIds])
+  const preview = batchPreview?.signature === previewSignature ? batchPreview : undefined
+  const reserved = (featureId: string | undefined) => batches.some(row => row.items.some(item => item.featureId === featureId &&
+    ['queued', 'running', 'waiting'].includes(item.state)))
+  const preflight = () => {
+    if (!baseline || !featureIds.length) return
+    void mutate(async (send, isCurrent) => {
+      const response = await send({ action: 'preview-batch', baselineId: baseline.id, featureIds })
+      if (!isCurrent()) return
+      if (!response.ok || !response.batchPreview) setError(response.ok ? { ok: false, problem: 'host-upgrade-required' } : response)
+      else setBatchPreview({ signature: previewSignature, rows: response.batchPreview, limit: response.modelingMaxConcurrency ?? 1 })
+    })
+  }
+  const submitBatch = (model?: ModelingRunView) => {
+    if (!baseline || (!model && !preview)) return
+    void mutate(async (send, isCurrent) => {
+      const signature = model ? `tests:${model.id}` : `batch:${previewSignature}`
+      const requestKey = requestKeys.current.get(signature) ?? crypto.randomUUID()
+      requestKeys.current.set(signature, requestKey)
+      const response = await send(model ? { action: 'start-tests', baselineId: baseline.id, featureId: model.feature.id, modelRunId: model.id, requestKey }
+        : { action: 'start-batch', baselineId: baseline.id, featureIds, requestKey })
+      if (!isCurrent()) return
+      if (!response.ok || !response.acceptedBatchId) {
+        setError(response.ok ? { ok: false, problem: 'host-upgrade-required' } : response)
+        return
+      }
+      requestKeys.current.delete(signature)
+      setResult(response)
+      setBatchPreview(undefined)
+      change({ modelingBatch: response.acceptedBatchId, modelingRun: undefined,
+        ...(model ? { page: 'modeling-run', modelingFeature: model.feature.id, testcaseRun: undefined } : {}) })
+    })
+  }
+  const controlBatch = (action: 'retry-batch-feature' | 'cancel-batch-feature', featureId: string) => {
+    if (!batch) return
+    void call({ action, featureId, batchId: batch.id, requestKey: crypto.randomUUID() })
+  }
+  const canAlignSelected = selectedModel?.baselineId === baseline?.id && selectedModel?.artifacts.some(artifact => artifact.path.endsWith('.dsl'))
   const start = () => {
     if (!baseline || !selected.length) return
     void mutate(async (send, isCurrent) => {
@@ -153,14 +231,81 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
       }
     })
   }
+  const runTitle = run ? t(runHistoryTitle(run)) : t('run')
+  const runBatch = focusedItem?.runId === run?.id ? focusedBatch : batches.find(row => row.id === run?.batchId)
+  const runBatchItem = runBatch?.items.find(item => item.featureId === run?.feature.id && item.runId === run?.id)
+  const queuedHere = runBatchItem?.state === 'queued' && !!run && !modelRunActive(run.state)
+  const retryHere = runBatch?.operation === 'repair' && runBatch.baselineId === baseline?.id &&
+    (runBatchItem?.state === 'cancelled' || runBatchItem?.state === 'failed')
+  const controlRunBatch = (action: 'cancel-batch-feature' | 'retry-batch-feature') => {
+    if (!runBatch || !runBatchItem) return
+    void mutate(async (send, isCurrent) => {
+      const response = await send({ action, batchId: runBatch.id, featureId: runBatchItem.featureId, requestKey: crypto.randomUUID() })
+      if (!isCurrent()) return
+      if (!response.ok) {
+        setError(response)
+        return
+      }
+      setResult(response)
+      if (action === 'retry-batch-feature') change({ modelingRun: undefined, modelingBatch: runBatch.id, modelingFeature: runBatchItem.featureId })
+    })
+  }
+  const details: RunDetailsProps | undefined = run && {
+    t, run, busy, openFile, openSession,
+    act: action => void call({ action, runId: run.id }),
+  }
+  const showModels = () => {
+    if (run) change({ page: 'models', modelingFeature: run.feature.id, modelingRun: run.id })
+  }
+  const canStartFromRun = !!run && !blocked.has(run.feature.id) && !!result?.available && run.baselineId === baseline?.id
+  const alignmentParent = run?.operation === 'alignment' ? runs.find(model => model.feature.id === run.feature.id && model.currentModel)
+    ?? runs.find(model => model.id === run.alignmentInput?.modelRunId) : undefined
+  const repairBatch = run?.batchId ? batches.find(row => row.id === run.batchId) : undefined
+  const repairBatchItem = repairBatch?.items.find(item => item.featureId === run?.feature.id && item.runId === run?.id)
+  const canRepair = canStartFromRun && !!alignmentParent && run?.alignmentInput?.modelRunId === alignmentParent.id && !reserved(run?.feature.id)
+  const repairWithAgent = canRepair && run.review?.passed === false && (!run.batchId || repairBatch && repairBatch.operation !== 'tests' &&
+    (repairBatchItem?.state === 'blocked' || repairBatchItem?.state === 'failed')) ? (rebuild = false) => {
+    void mutate(async (send, isCurrent) => {
+      const signature = `${rebuild ? 'rebuild' : 'repair'}:${run.id}`
+      const requestKey = requestKeys.current.get(signature) ?? crypto.randomUUID()
+      requestKeys.current.set(signature, requestKey)
+      const response = await send({ action: 'start-repair', runId: run.id, requestKey, ...(rebuild ? { rebuild: true } : {}) })
+      if (!isCurrent()) return
+      if (!response.ok || !response.acceptedBatchId) {
+        setError(response.ok ? { ok: false, problem: 'host-upgrade-required' } : response)
+        return
+      }
+      requestKeys.current.delete(signature)
+      setResult(response)
+      change({ page: 'modeling-run', modelingBatch: response.acceptedBatchId, modelingRun: undefined, modelingFeature: run.feature.id })
+    })
+  } : undefined
+  const repairModel = alignmentParent ? (issue?: { requirementId?: string; file?: string }) => {
+    const parent = alignmentParent
+    const existing = view.modelingEditors?.[parent.id]
+    const revisionId = run?.alignmentInput?.modelRunId === parent.id ? run.alignmentInput.revisionId : parent.currentEditorRevision ?? null
+    const repairFile = issue?.file && parent.artifacts.some(item => item.path === `workbench-runs/${parent.id}/model/${issue.file}`) ? issue.file : ''
+    change({ page: 'models', modelingFeature: parent.feature.id, modelingRun: parent.id,
+      modelingRepairFile: repairFile ? { runId: parent.id, file: repairFile } : undefined,
+      modelingEditors: { ...view.modelingEditors, [parent.id]: { file: repairFile, revisionId, mode: 'dsl',
+        requirementId: issue?.requirementId ?? existing?.requirementId } } })
+  } : undefined
+  const checkRelations = run && canStartFromRun ? () => startRelations(run.feature.id) : undefined
+  const retryAlignment = run && canStartFromRun ? () => {
+    const input = run.alignmentInput
+    const current = latest(result, run.feature.id)
+    if (current && current.id !== input?.modelRunId) {
+      startAlignment(run.feature.id, { ...input, modelRunId: current.id, revisionId: current.currentEditorRevision ?? null })
+    } else if (input) startAlignment(run.feature.id, input)
+  } : undefined
   return (
     <section
-      aria-label={t('modelingTitle')}
+      aria-label={view.page === 'modeling-run' ? runTitle : t(view.page === 'tests' ? 'tests' : 'modelingTitle')}
       className={css.panel}
     >
       <header className={css.header}>
         <h2>
-          {view.page === 'features' ? t('modelingFeatures') : view.page === 'models' ? t('models') : t('modelingTitle')}
+          {view.page === 'features' ? t('modelingFeatures') : view.page === 'models' ? t('models') : view.page === 'tests' ? t('tests') : runTitle}
         </h2>
         {view.page === 'features' && baseline && (
           <p className={css.baseline}>
@@ -319,8 +464,13 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                           className={css.badge}
                           data-state={current?.state ?? 'pending'}
                         >
-                          {current ? t(`modelingState_${current.state}`) : t('modelingNew')}
+                          {current ? t(runStateLabel(current)) : t('modelingNew')}
                         </span>
+                        {current?.operation && modelRunUnsettled(current.state) && (
+                          <span className={css.caption}>
+                            {t(runPresentation(current.operation).title)}
+                          </span>
+                        )}
                         {current?.stale && (
                           <span
                             className={css.badge}
@@ -353,12 +503,46 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                   <Button
                     className={css.primary}
                     variant="primary"
-                    disabled={!selected.length || !result?.available || !result.ok || busy}
-                    onClick={start}
+                    disabled={!featureIds.length || !result?.modelingMaxConcurrency || busy}
+                    onClick={preflight}
                   >
-                    {t('modelingTitle')}
+                    {t('batchFull')}
                   </Button>
                 )}
+                <Button
+                  className={css.secondary}
+                  variant="outline"
+                  disabled={!selected.length || !result?.available || !result.ok || busy}
+                  onClick={start}
+                >
+                  {t('modelingTitle')}
+                </Button>
+                <Button
+                  className={css.secondary}
+                  variant="outline"
+                  disabled={!selectedModel?.alignmentReady || reserved(selectedModel?.feature.id) || !result?.modelingMaxConcurrency || busy}
+                  onClick={() => selectedModel && submitBatch(selectedModel)}
+                >
+                  {t('testcaseOnly')}
+                </Button>
+                <Button
+                  className={css.secondary}
+                  variant="outline"
+                  disabled={selected.length !== 1 || !result?.available || busy}
+                  onClick={() => startRelations(selected[0]!.id)}
+                >
+                  {t('modelingStage_relations')}
+                </Button>
+                <Button
+                  className={css.secondary}
+                  variant="outline"
+                  disabled={!canAlignSelected || !result?.available || busy}
+                  onClick={() => startAlignment(selectedModel!.feature.id, {
+                    modelRunId: selectedModel!.id, revisionId: selectedModel!.currentEditorRevision ?? null,
+                  })}
+                >
+                  {t('modelingStage_alignment')}
+                </Button>
                 {!!result?.runs?.length && (
                   <Button
                     className={css.secondary}
@@ -369,18 +553,103 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                   </Button>
                 )}
               </div>
+              {preview && baseline && (
+                <section
+                  className={css.card}
+                  aria-label={t('batchPreview')}
+                >
+                  <h3>
+                    {t('batchPreview')}
+                  </h3>
+                  <p>
+                    {t('batchVersion', { version: baseline.label })}{' · '}{t('batchLimit', { count: preview.limit })}
+                  </p>
+                  <ul>
+                    {preview.rows.map(row => (
+                      <li key={row.featureId}>
+                        {row.name}{' · '}{row.detail === 'executor' || row.detail === 'unsettled' ? t(`modelingError_${row.detail}`) : t('batchRunnable')}
+                      </li>
+                    ))}
+                  </ul>
+                  <Button
+                    variant="primary"
+                    disabled={busy || preview.rows.every(row => row.detail)}
+                    onClick={() => submitBatch()}
+                  >
+                    {t('batchStart')}
+                  </Button>
+                </section>
+              )}
             </div>
           )}
         </div>
       )}
-      {view.page !== 'features' && (
+      {view.page === 'models' && result?.ok && (
+        <FeatureModels
+          t={t}
+          result={result}
+          runs={runs}
+          view={view}
+          change={change}
+          remote={remote}
+          openFile={openFile}
+          startRelations={startRelations}
+          startAlignment={startAlignment}
+          busy={busy}
+        />
+      )}
+      {view.page === 'tests' && result?.ok && (
+        <TestcasePanel
+          t={t}
+          view={view}
+          change={change}
+          result={result}
+          runs={runs}
+          remote={remote}
+          openFile={openFile}
+          busy={busy}
+          start={submitBatch}
+          blocked={reserved(view.modelingFeature ?? result.features?.[0]?.id)}
+        />
+      )}
+      {view.page === 'features' && batch && (
+        <>
+          {workflowBatches.length > 1 && (
+            <label>
+              {t('batchQueue')}
+              <select
+                value={batch.id}
+                onChange={event => change({ modelingBatch: event.target.value, modelingRun: undefined })}
+              >
+                {workflowBatches.map(row => (
+                  <option
+                    key={row.id}
+                    value={row.id}
+                  >
+                    {row.materialLabel}{' · '}{t(row.operation === 'full' ? 'batchFull' : 'testcaseOnly')}{' · '}{row.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <BatchQueue
+            t={t}
+            batch={batch}
+            busy={busy}
+            current={batch.baselineId === baseline?.id}
+            control={controlBatch}
+            navigate={id => change({ page: 'modeling-run', modelingRun: id, modelingBatch: batch.id })}
+          />
+        </>
+      )}
+      {view.page === 'modeling-run' && (
         <>
           {result?.ok && !run && (
             <p className={css.empty}>
               {t('modelingEmpty')}
             </p>
           )}
-          {run && (
+          {run && details && (
             <>
               <div className={css.runPicker}>
                 <span className={css.caption}>
@@ -398,6 +667,7 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                       className={css.runPickerTrigger}
                       variant="outline"
                       aria-label={t('run')}
+                      aria-description={run.repairKind ? t(repairDescriptions[run.repairKind].hint) : runTitle}
                       aria-haspopup="menu"
                       aria-expanded={historyOpen}
                       disabled={busy}
@@ -405,10 +675,15 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                     >
                       <span className={css.runPickerValue}>
                         <span>
-                          {run.feature.name}{' · '}{t(`modelingState_${run.state}`)}
+                          {runTitle}{' · '}{run.feature.name}
                         </span>
+                        {run.repairKind && (
+                          <span className={css.caption}>
+                            {t(repairDescriptions[run.repairKind].hint)}
+                          </span>
+                        )}
                         <span className={css.caption}>
-                          {run.materialLabel}{' · '}{run.updatedAt.slice(0, 19).replace('T', ' ')}
+                          {run.materialLabel}{' · '}{t(runStateLabel(run))}{' · '}{run.updatedAt.slice(0, 19).replace('T', ' ')}
                         </span>
                       </span>
                       <IconChevronDownOutlineRegular aria-hidden="true" />
@@ -432,10 +707,11 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                             variant="ghost"
                             role="menuitem"
                             aria-label={t('modelingSelectRun', { name: item.feature.name, id: item.id })}
+                            aria-description={item.repairKind ? `${t(runHistoryTitle(item))} · ${t(repairDescriptions[item.repairKind].hint)}` : t(runHistoryTitle(item))}
                             aria-current={run.id === item.id ? 'true' : undefined}
                             disabled={busy}
                             onClick={() => {
-                              change({ modelingRun: item.id })
+                              change({ modelingRun: item.id, modelingBatch: undefined, modelingFeature: item.feature.id })
                               setHistoryOpen(false)
                               setDeleteTarget(undefined)
                               setDeleteError(undefined)
@@ -446,10 +722,16 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                                 {item.feature.name}
                               </strong>
                               <span className={css.badge}>
-                                {t(`modelingState_${item.state}`)}
+                                {t(runStateLabel(item))}
                               </span>
                             </span>
                             <span className={css.historyMeta}>
+                              <span
+                                className={css.taskType}
+                                data-operation={item.operation ?? 'dsl'}
+                              >
+                                {t(runHistoryTitle(item))}
+                              </span>
                               <span className={css.caption}>
                                 {item.materialLabel}{' · '}
                                 <time dateTime={item.updatedAt}>
@@ -461,13 +743,18 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                                 run={item}
                               />
                             </span>
+                            {item.repairKind && (
+                              <span className={css.caption}>
+                                {t(repairDescriptions[item.repairKind].hint)}
+                              </span>
+                            )}
                             {item.stale && (
                               <span className={css.caption}>
                                 {t('modelingStale')}
                               </span>
                             )}
                           </Button>
-                          {modelRunDeletable(item.state) && (
+                          {!item.batchId && modelRunDeletable(item.state) && (
                             <div className={css.historyActions}>
                               <Button
                                 className={css.deleteRecord}
@@ -550,26 +837,81 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
                   </p>
                 )}
               </div>
-              {view.page === 'models' ? (
-                <ModelPreview
+              {(queuedHere || retryHere) && (
+                <div className={css.actions}>
+                  {queuedHere && (
+                    <span
+                      className={css.caption}
+                      role="status"
+                    >
+                      {t('modelingState_queued')}
+                    </span>
+                  )}
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => controlRunBatch(queuedHere ? 'cancel-batch-feature' : 'retry-batch-feature')}
+                  >
+                    {t(queuedHere ? 'cancel' : 'batchRetry')}
+                  </Button>
+                </div>
+              )}
+              {run.operation === 'relations' && (
+                <RelationRunDetails
                   key={run.id}
-                  t={t}
-                  run={run}
-                  baselineId={result?.baseline?.id}
-                  view={view}
-                  change={change}
+                  {...details}
                   remote={remote}
-                  openFile={openFile}
+                  repeat={checkRelations}
+                  merge={publication => void call({ action: 'apply-relations', runId: run.id, publication })}
                 />
-              ) : (
-                <RunDetails
-                  t={t}
-                  run={run}
-                  busy={busy}
-                  act={action => void call({ action, runId: run.id })}
-                  showModels={() => change({ page: 'models', modelingRun: run.id })}
-                  openFile={openFile}
-                  openSession={openSession}
+              )}
+              {run.operation === 'alignment' && (
+                <AlignmentRunDetails
+                  key={run.id}
+                  {...details}
+                  remote={remote}
+                  repeat={run.alignmentInput ? retryAlignment : undefined}
+                  showModels={showModels}
+                  repairWithAgent={repairWithAgent}
+                  repairModel={repairModel}
+                  generate={publication => void mutate(async (send, isCurrent) => {
+                    const response = await send({ action: 'apply-alignment', runId: run.id, publication, generateTests: true })
+                    if (!isCurrent()) return
+                    if (!response.ok) return setError(response)
+                    setResult(response)
+                    change({ page: 'modeling-run', modelingBatch: response.acceptedBatchId, modelingFeature: run.feature.id, modelingRun: undefined })
+                  })}
+                  adopt={publication => void call({ action: 'apply-alignment', runId: run.id, publication })}
+                />
+              )}
+              {run.operation === 'tests' && (
+                <RunTaskFrame
+                  {...details}
+                  actions={run.testcase && (
+                    <Button
+                      variant="outline"
+                      onClick={() => change({ page: 'tests', modelingFeature: run.feature.id, testcaseRun: run.id })}
+                    >
+                      {t('tests')}
+                    </Button>
+                  )}
+                />
+              )}
+              {run.operation === undefined && (
+                <DslRunDetails
+                  key={run.id}
+                  {...details}
+                  remote={remote}
+                  recoverPublication={ids => void mutate(async (send, isCurrent) => {
+                    const response = await send({ action: 'recover-publication', runId: run.id, requestKey: crypto.randomUUID(), acceptIdentities: ids })
+                    if (!isCurrent()) return
+                    if (!response.ok) return setError(response)
+                    setResult(response)
+                    change({ page: 'modeling-run', modelingRun: response.acceptedRunId, modelingBatch: undefined })
+                  })}
+                  showModels={showModels}
+                  checkRelations={checkRelations}
+                  revalidate={run.currentModel ? retryAlignment : undefined}
                 />
               )}
             </>
@@ -581,6 +923,8 @@ export function ModelingPanel({ t, view, change, remote, openFile, openSession }
 }
 
 function RunHistoryStatus({ t, run }: { t: Props['t']; run: ModelingRunView }) {
+  const { stages } = runPresentation(run.operation)
+  const stage = t(stages.find(([id]) => id === run.stage)?.[1] ?? `modelingStage_${run.stage}`)
   switch (run.state) {
     case 'queued':
       return (
@@ -592,12 +936,12 @@ function RunHistoryStatus({ t, run }: { t: Props['t']; run: ModelingRunView }) {
       return (
         <span className={css.historyProgress}>
           <span>
-            {t(`modelingStage_${run.stage}`)}
+            {stage}
           </span>
           <progress
             aria-label={t('modelingProgress')}
-            max={modelingStages.length - 1}
-            value={run.completed.filter(stage => stage !== 'finished').length}
+            max={stages.length}
+            value={stages.filter(([id]) => run.completed.includes(id)).length}
           />
         </span>
       )
@@ -607,28 +951,32 @@ function RunHistoryStatus({ t, run }: { t: Props['t']; run: ModelingRunView }) {
           {t('modelingRunCancelling')}
         </span>
       )
-    case 'succeeded':
+    case 'succeeded': {
+      let summary: string
+      if (run.operation === 'relations') summary = t(relationReviewStatus(run))
+      else if (run.operation === 'alignment') summary = t(run.alignmentReady ? 'modelingReviewReady' : alignmentReviewStatus(run))
+      else if (run.validationIssues) summary = t('modelingValidationIssues', { count: run.validationIssues })
+      else summary = t('modelingIssuesSummary', { gaps: run.gaps ?? 0, relations: run.relationIssues ?? 0 })
       return (
         <span className={css.historyOutcome}>
-          {(run.validationIssues ?? 0) > 0
-            ? t('modelingValidationIssues', { count: run.validationIssues! })
-            : t('modelingIssuesSummary', { gaps: run.gaps ?? 0, relations: run.relationIssues ?? 0 })}
+          {summary}
         </span>
       )
+    }
     case 'failed':
       return (
         <span
           className={css.historyFailure}
           title={run.detail}
         >
-          {t(`modelingStage_${run.stage}`)}{' · '}
+          {stage}{' · '}
           {run.problem ? t(`modelingError_${run.problem}`) : t('modelingState_failed')}
         </span>
       )
     case 'cancelled':
       return (
         <span className={css.caption}>
-          {t('modelingRunCancelled', { stage: t(`modelingStage_${run.stage}`) })}
+          {t('modelingRunCancelled', { stage })}
         </span>
       )
     case 'interrupted':
@@ -640,217 +988,221 @@ function RunHistoryStatus({ t, run }: { t: Props['t']; run: ModelingRunView }) {
   }
 }
 
-function RunDetails({ t, run, busy, act, showModels, openFile, openSession }: {
-  t: Props['t']; run: ModelingRunView; busy: boolean; act: (action: 'cancel' | 'reconcile') => void
-  showModels: () => void; openFile: Props['openFile']; openSession: Props['openSession']
+function FeatureModels({ t, result, runs, view, change, remote, openFile, startRelations, startAlignment, busy }: Pick<Props, 't' | 'view' | 'change' | 'remote' | 'openFile'> & {
+  result: ModelingResult; runs: ModelingRunView[]
+  startRelations: StartRelations; startAlignment: StartAlignment; busy: boolean
 }) {
-  const execution = run.executionSessionId
-  const artifacts = run.artifacts.filter(item => /\.(?:json|txt|md|dsl)$/i.test(item.path))
+  const features = new Map(result.features?.map(feature => [feature.id, feature]))
+  for (const run of runs) {
+    if (!features.has(run.feature.id)) features.set(run.feature.id, run.feature)
+  }
+  const requested = runs.find(item => item.id === view.modelingRun)
+  const feature = features.get(view.modelingFeature ?? '') ?? features.get(requested?.feature.id ?? '') ?? features.values().next().value
+  if (!feature) {
+    return (
+      <p className={css.empty}>
+        {t('modelingEmpty')}
+      </p>
+    )
+  }
+  const history = runs.filter(item => item.feature.id === feature.id && (item.operation === undefined || item.operation === 'alignment' && item.reviewApplied))
+  const run = history.find(item => item.id === requested?.id)
+    ?? history.find(item => item.currentModel) ?? history.find(item => item.state === 'succeeded' && !item.stale)
+    ?? history.find(item => item.state === 'succeeded') ?? history[0]
+  const review = runs.find(item => item.feature.id === feature.id && item.operation === 'alignment' && item.baselineId === result.baseline?.id)
+  const unsettled = runs.some(item => item.feature.id === feature.id && !item.stale && modelRunUnsettled(item.state))
   return (
     <>
       <div className={css.card}>
-        <RunSummary
+        <label className={css.labeledField}>
+          <span>
+            {t('modelingSubfunction')}
+          </span>
+          <select
+            aria-label={t('modelingSubfunction')}
+            value={feature.id}
+            onChange={event => change({ modelingFeature: event.target.value, modelingRun: undefined })}
+          >
+            {[...features.values()].map(item => (
+              <option
+                key={item.id}
+                value={item.id}
+              >
+                {[item.section, item.name].filter(Boolean).join(' · ')}
+              </option>
+            ))}
+          </select>
+        </label>
+        {run && history.length > 1 && (
+          <label className={css.labeledField}>
+            <span>
+              {t('run')}
+            </span>
+            <select
+              value={run.id}
+              onChange={event => change({ modelingRun: event.target.value })}
+            >
+              {history.map(item => (
+                <option
+                  key={item.id}
+                  value={item.id}
+                >
+                  {[item.materialLabel, item.updatedAt.slice(0, 19).replace('T', ' '), t(runStateLabel(item)), item.id.slice(0, 8)].join(' · ')}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {run?.stale && (
+          <span className={css.caption}>
+            {t('modelingStale')}
+          </span>
+        )}
+        <div className={css.actions}>
+          <Button
+            className={css.secondary}
+            variant="outline"
+            disabled={busy || unsettled || !result.available || !result.baseline || !result.features?.some(item => item.id === feature.id)}
+            onClick={() => startRelations(feature.id)}
+          >
+            {t('modelingStage_relations')}
+          </Button>
+          {review && (
+            <Button
+              className={css.secondary}
+              variant="outline"
+              onClick={() => change({ page: 'modeling-run', modelingRun: review.id })}
+            >
+              {t('modelingReviewOpen')}
+            </Button>
+          )}
+        </div>
+      </div>
+      {run ? (
+        <ModelPreview
+          key={run.id}
           t={t}
           run={run}
+          baselineId={result.baseline?.id}
+          view={view}
+          change={change}
+          remote={remote}
+          openFile={openFile}
+          reviewEnabled={!!result.available && !unsettled && !busy && (!history.some(item => item.currentModel) || !!run.currentModel)}
+          startAlignment={startAlignment}
         />
-        <p className={css.path}>
-          {run.id}
+      ) : (
+        <p className={css.empty}>
+          {t('modelingNoRequirements')}
         </p>
-        {(run.validationIssues ?? 0) > 0 && (
-          <p className={css.notice}>
-            {t('modelingValidationIssues', { count: run.validationIssues! })}
-          </p>
-        )}
-        {((run.gaps ?? 0) > 0 || (run.relationIssues ?? 0) > 0) && (
-          <p className={css.notice}>
-            {t('modelingIssuesSummary', { gaps: run.gaps ?? 0, relations: run.relationIssues ?? 0 })}
-          </p>
-        )}
-        {run.problem && (
-          <p
-            className={css.error}
-            role="alert"
-          >
-            <strong>
-              {t(`modelingError_${run.problem}`)}
-            </strong>
-            {run.detail && (
-              <span>
-                {run.detail}
-              </span>
-            )}
-          </p>
-        )}
-        <ol className={css.stageList}>
-          {modelingStages.filter(stage => stage !== 'finished').map(stage => {
-            const completed = run.completed.includes(stage)
-            const skipped = stage === 'DialogMap' && run.dialogApplicable === false
-            const current = run.stage === stage
-            return (
-              <li
-                key={stage}
-                className={css.stage}
-                aria-current={current ? 'step' : undefined}
-                data-completed={completed}
-              >
-                <span className={css.stageName}>
-                  {t(`modelingStage_${stage}`)}
-                </span>
-                <span
-                  className={css.badge}
-                  data-state={completed ? 'succeeded' : current ? run.state : 'pending'}
-                >
-                  {completed ? t('modelingSucceeded') : skipped ? t('modelingNoDialog')
-                    : current ? t(`modelingState_${run.state}`) : t('modelingPending')}
-                </span>
-              </li>
-            )
-          })}
-        </ol>
-        <div className={css.actions}>
-          {modelRunActive(run.state) && (
-            <Button
-              className={css.secondary}
-              variant="outline"
-              disabled={busy || run.state === 'cancelling'}
-              onClick={() => act('cancel')}
-            >
-              {t('cancel')}
-            </Button>
-          )}
-          {run.state === 'interrupted' && (
-            <Button
-              className={css.secondary}
-              variant="outline"
-              disabled={busy}
-              onClick={() => act('reconcile')}
-            >
-              {t('modelingReconcile')}
-            </Button>
-          )}
-          {execution && openSession && (
-            <Button
-              className={css.secondary}
-              variant="outline"
-              onClick={() => openSession(execution)}
-            >
-              {t('modelingOpenSession')}
-            </Button>
-          )}
-          {run.artifacts.some(artifact => artifact.path.endsWith('.dsl')) && (
-            <Button
-              className={css.primary}
-              variant="primary"
-              onClick={showModels}
-            >
-              {t('models')}
-            </Button>
-          )}
-        </div>
-        {execution && !openSession && (
-          <p className={css.path}>
-            {t('modelingOpenSession')}{' · '}{execution}
-          </p>
-        )}
-      </div>
-      {artifacts.length > 0 && (
-        <div className={css.card}>
-          <h3>
-            {t('artifacts')}
-          </h3>
-          <ul className={css.list}>
-            {artifacts.map(artifact => (
-              <li key={artifact.path}>
-                <Button
-                  className={css.fileButton}
-                  variant="ghost"
-                  onClick={() => openFile(artifact.path)}
-                >
-                  {artifact.path.split('/').slice(2).join('/')}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
     </>
   )
 }
 
-function RunSummary({ t, run }: Pick<Props, 't'> & { run: ModelingRunView }) {
-  return (
-    <div className={css.runSummary} role="status">
-      <strong className={css.runName}>
-        {run.feature.name}
-      </strong>
-      <div className={css.featureMeta}>
-        <span className={css.caption}>
-          {run.materialLabel}
-        </span>
-        <span
-          className={css.badge}
-          data-state={run.state}
-        >
-          {t(`modelingState_${run.state}`)}
-        </span>
-        {run.stale && (
-          <span
-            className={css.badge}
-            data-state="pending"
-          >
-            {t('modelingStale')}
-          </span>
-        )}
-      </div>
-    </div>
-  )
-}
-
-function ModelPreview({ t, run, baselineId, view, change, remote, openFile }: {
+function ModelPreview({ t, run, baselineId, view, change, remote, openFile, reviewEnabled, startAlignment }: {
   t: Props['t']; run: ModelingRunView; baselineId?: string; view: View; change: Props['change']; remote: Props['remote']; openFile: Props['openFile']
+  reviewEnabled: boolean; startAlignment: StartAlignment
 }) {
-  const [traceInput, setTraceInput] = useState<{ requirements: Requirement[]; sourceHash?: string }>({ requirements: [] })
-  const [requirementId, setRequirementId] = useState('')
-  const [element, setElement] = useState('')
+  const [traceInput, setTraceInput] = useState<{ requirements: Requirement[]; sourceHash?: string; loaded?: boolean }>({ requirements: [] })
+  const [focus, setFocus] = useState<{ key: string; element: string }>()
   const [loaded, setLoaded] = useState<{ key: string; result: ModelingResult }>()
+  const [index, setIndex] = useState<{ revision: string | null; result: ModelingResult }>()
   const [traceError, setTraceError] = useState(false)
   const [savedMessage, setSavedMessage] = useState('')
   const directory = `workbench-runs/${run.id}/model/`
-  const dsl = run.artifacts.filter(artifact => artifact.path.startsWith(directory) && artifact.path.endsWith('.dsl'))
-  const kind = view.model
-  const selected = dsl.filter(artifact => artifact.path.slice(directory.length).startsWith(modelLocation[kind] ?? 'Environment.dsl'))
   const selection = view.modelingEditors?.[run.id]
-  const file = selected.find(artifact => artifact.path.slice(directory.length) === selection?.file)?.path.slice(directory.length)
-    ?? selected[0]?.path.slice(directory.length) ?? ''
   const revisionId = selection ? selection.revisionId : run.currentEditorRevision ?? null
+  const reviewKey = `${run.id}:${revisionId ?? 'original'}`
+  const instruction = view.modelingReviewRequests?.[reviewKey] ?? ''
   const mode = selection?.mode ?? 'dsl'
-  const key = JSON.stringify([run.id, revisionId, file])
   const editable = run.state === 'succeeded' || run.state === 'failed'
-  const result = loaded?.key === key ? loaded.result : undefined
-  const opened = result?.editor
-  const draft = view.modelingDrafts?.[key]
+  const indexResult = index?.revision === revisionId ? index.result : undefined
+  const catalog = indexResult?.editor
+  const coverage = useMemo((): Mapped[] | undefined => {
+    if (!catalog?.map) return
+    try {
+      const rows = JSON.parse(catalog.map).coverage
+      const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === 'string')
+      if (Array.isArray(rows) && rows.every(row => typeof row?.requirement_id === 'string' &&
+        typeof row.reason === 'string' && ['covered', 'partial', 'missing', 'non_testable', 'external_dependency', 'deferred'].includes(row.status) &&
+        strings(row.artifacts) && strings(row.assertions) && strings(row.uncovered_assertions))) return rows
+    } catch { /* Display the missing map state for unreadable legacy output. */ }
+  }, [catalog?.map])
   const requirementsPath = run.artifacts.find(item => item.path === `${directory}requirements.json`)?.path
   const { requirements } = traceInput
   const source = run.artifacts.find(item => item.sha256 === traceInput.sourceHash && item.path.startsWith(`workbench-runs/${run.id}/input/project/`) && item.path.endsWith('.md'))
-  const current = requirements.find(item => item.requirement_id === requirementId)
-  let coverage: Mapped[] = []
-  if (opened?.map) {
-    try {
-      const map = JSON.parse(opened.map)
-      if (Array.isArray(map.coverage)) coverage = map.coverage
-    } catch { /* Show the absence of verified mapping. */ }
-  }
-  const mapping = coverage.find(item => item.requirement_id === requirementId)
-  const related = element ? coverage.filter(item => item.artifacts.includes(`${file}#${element}`)) : []
-  const review = opened?.review?.includes(requirementId)
+  const current = requirements.find(item => item.requirement_id === selection?.requirementId) ?? requirements[0]
+  const requirementId = current?.requirement_id
+  const mapping = coverage?.find(item => item.requirement_id === requirementId)
+  const fileKinds = useMemo(() => {
+    const files = new Map<string, ModelKind>()
+    for (const path of catalog?.files ?? []) {
+      const kind = modelKinds.find(item => item === 'Environment' ? path === modelLocation.Environment : path.startsWith(modelLocation[item]))
+      if (kind) files.set(path, kind)
+    }
+    return files
+  }, [catalog?.files])
+  const linkedIds = useMemo(() => {
+    if (!coverage || !catalog?.files) return
+    return new Set(coverage.filter(row => row.artifacts.some(ref => fileKinds.has(ref.split('#')[0]!)))
+      .map(row => row.requirement_id))
+  }, [coverage, catalog?.files, fileKinds])
+  const repairFile = view.modelingRepairFile?.runId === run.id ? view.modelingRepairFile.file : undefined
+  const groups = useMemo(() => {
+    const groups = new Map<ModelKind, Map<string, Set<string>>>()
+    for (const ref of mapping?.artifacts ?? []) {
+      const [path, anchor] = ref.split('#')
+      if (!path) continue
+      const kind = fileKinds.get(path)
+      if (!kind) continue
+      const models = groups.get(kind) ?? new Map<string, Set<string>>()
+      const elements = models.get(path) ?? new Set<string>()
+      if (anchor) elements.add(anchor)
+      models.set(path, elements)
+      groups.set(kind, models)
+    }
+    const repairKind = repairFile && fileKinds.get(repairFile)
+    if (repairFile && repairKind) {
+      const models = groups.get(repairKind) ?? new Map<string, Set<string>>()
+      if (!models.has(repairFile)) models.set(repairFile, new Set())
+      groups.set(repairKind, models)
+    }
+    return groups
+  }, [fileKinds, mapping, repairFile])
+  const kind = modelKinds.find(item => selection?.file && groups.get(item)?.has(selection.file))
+    ?? modelKinds.find(item => item === view.model && groups.has(item)) ?? modelKinds.find(item => groups.has(item))
+  const models = kind && groups.get(kind)
+  const file = selection?.file && models?.has(selection.file) ? selection.file : models?.keys().next().value ?? ''
+  const key = JSON.stringify([run.id, revisionId, file])
+  const elements = models?.get(file)
+  const focusKey = JSON.stringify([key, requirementId])
+  const element = focus?.key === focusKey ? focus.element : elements?.values().next().value ?? ''
+  const result = loaded?.key === key ? loaded.result : undefined
+  const opened = result?.editor
+  const review = !!requirementId && catalog?.review?.includes(requirementId)
+  const related = element ? coverage?.filter(item => item.artifacts.includes(`${file}#${element}`)) ?? [] : []
+  useEffect(() => {
+    if (!remote || !editable) return
+    let cancelled = false
+    void remote({ action: 'editor-index', runId: run.id, revisionId }).then(result => {
+      if (!cancelled) setIndex({ revision: revisionId, result })
+    }).catch(() => {
+      if (!cancelled) setIndex({ revision: revisionId, result: { ok: false, problem: 'unavailable' } })
+    })
+    return () => { cancelled = true }
+  }, [remote, run.id, revisionId, editable])
   useEffect(() => {
     if (!remote || !requirementsPath) return
     let cancelled = false
     void remote({ action: 'artifact', runId: run.id, path: requirementsPath }).then(response => {
       if (!response.ok || response.content === undefined) throw new Error('Requirements are unavailable')
       const content = JSON.parse(response.content)
-      if (!Array.isArray(content.requirements)) throw new Error('Invalid requirements')
-      if (!cancelled) setTraceInput({ requirements: content.requirements, sourceHash: content.source?.sha256 })
+      if (!Array.isArray(content.requirements) || !content.requirements.every((item: Requirement) =>
+        typeof item?.requirement_id === 'string' && typeof item.source_text === 'string' &&
+        typeof item.source_location?.section === 'string' && typeof item.source_location.start_line === 'number' &&
+        typeof item.source_location.end_line === 'number')) throw new Error('Invalid requirements')
+      if (!cancelled) setTraceInput({ loaded: true, requirements: content.requirements, sourceHash: content.source?.sha256 })
     }).catch(() => { if (!cancelled) setTraceError(true) })
     return () => { cancelled = true }
   }, [remote, run.id, requirementsPath])
@@ -864,13 +1216,19 @@ function ModelPreview({ t, run, baselineId, view, change, remote, openFile }: {
     })
     return () => { cancelled = true }
   }, [remote, run.id, key, file, revisionId, editable])
-  const editSelection = (next: { file: string; revisionId: string | null; mode: 'dsl' | 'flow' }) =>
-    ({ ...view.modelingEditors, [run.id]: next })
-  const show = (model: string, nextFile: string, location = '') => {
-    setElement(location)
+  const editSelection = (next: Partial<NonNullable<View['modelingEditors']>[string]>) =>
+    ({ ...view.modelingEditors, [run.id]: { file, revisionId, mode, requirementId, ...next } })
+  const selectRequirement = (id: string, nextFile = '') => {
     setSavedMessage('')
-    change({ model, modelingEditors: editSelection({ file: nextFile, revisionId, mode }) })
+    setFocus(undefined)
+    change({ modelingEditors: editSelection({ requirementId: id, file: nextFile }), modelingRepairFile: undefined })
   }
+  const show = (model: ModelKind, nextFile: string) => {
+    setSavedMessage('')
+    setFocus(undefined)
+    change({ model, modelingEditors: editSelection({ file: nextFile }) })
+  }
+  const setElement = (element: string) => setFocus({ key: focusKey, element })
   const withoutDraft = () => {
     const drafts = { ...view.modelingDrafts }
     delete drafts[key]
@@ -887,294 +1245,337 @@ function ModelPreview({ t, run, baselineId, view, change, remote, openFile }: {
   return (
     <>
       <div className={css.card}>
-        <RunSummary
-          t={t}
-          run={run}
-        />
-        <div
-          className={css.modelKinds}
-          role="group"
-          aria-label={t('models')}
-        >
-          {modelKinds.map(item => (
-            <Button
-              key={item}
-              variant={kind === item ? 'primary' : 'outline'}
-              className={kind === item ? css.primary : css.secondary}
-              aria-pressed={kind === item}
-              onClick={() => show(item, '')}
-            >
-              {item}
-            </Button>
-          ))}
-        </div>
-        {selected.length > 0 ? (
+        {run.alignmentReady && revisionId === (run.currentEditorRevision ?? null) && (
+          <p className={css.notice}>
+            {t('modelingReviewReady')}
+          </p>
+        )}
+        {catalog && !!catalog.revisions?.length && (
           <label className={css.labeledField}>
             <span>
-              {t('artifacts')}
+              {t('modelEditorRevision')}
             </span>
             <select
-              aria-label={t('artifacts')}
-              value={file}
-              onChange={event => show(kind, event.target.value)}
+              aria-label={t('modelEditorRevision')}
+              value={revisionId ?? ''}
+              onChange={event => {
+                setFocus(undefined)
+                setSavedMessage('')
+                change({ modelingEditors: editSelection({ file, revisionId: event.target.value || null, mode }) })
+              }}
             >
-              {selected.map(artifact => (
+              <option value="">
+                {t('modelEditorOriginal')}
+              </option>
+              {catalog.revisions?.map(item => (
                 <option
-                  key={artifact.path}
-                  value={artifact.path.slice(directory.length)}
+                  key={item.id}
+                  value={item.id}
                 >
-                  {artifact.path.slice(directory.length)}
+                  {`${item.createdAt.slice(0, 19)} · ${item.id.slice(0, 8)}${item.id === catalog.adopted ? ` · ${t('modelEditorAdopted')}` : ''}`}
                 </option>
               ))}
             </select>
           </label>
-        ) : (
-          <p className={css.empty}>
-            {kind === 'DialogMap' && run.dialogApplicable === false ? t('modelingNoDialog') : t('modelingNoLocation')}
-          </p>
         )}
-        {opened && remote && (
-          <>
-            <label className={css.labeledField}>
-              <span>
-                {t('modelEditorRevision')}
-              </span>
-              <select
-                aria-label={t('modelEditorRevision')}
-                value={revisionId ?? ''}
-                onChange={event => {
-                  setElement('')
-                  setSavedMessage('')
-                  change({ modelingEditors: editSelection({ file, revisionId: event.target.value || null, mode }) })
-                }}
-              >
-                <option value="">
-                  {t('modelEditorOriginal')}
-                </option>
-                {opened.revisions?.map(item => (
-                  <option
-                    key={item.id}
-                    value={item.id}
-                  >
-                    {`${item.createdAt.slice(0, 19)} · ${item.id.slice(0, 8)}${item.id === opened.adopted ? ` · ${t('modelEditorAdopted')}` : ''}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className={css.previewHeader}>
-              <p className={css.path}>
-                {file}
-              </p>
-              <Button
-                className={css.secondary}
-                variant="outline"
-                onClick={() => openFile(diskPath)}
-              >
-                {t('modelingOpenFile')}
-              </Button>
-            </div>
-            <ModelFileEditor
-              key={key}
-              t={t}
-              runId={run.id}
-              file={file}
-              kind={kind === 'ExternalScenario' || kind === 'Statechart' || kind === 'DialogMap' ? kind : 'Environment'}
-              revisionId={revisionId}
-              opened={opened}
-              draft={draft}
-              changeDraft={value => change({ modelingDrafts: { ...view.modelingDrafts, [key]: value } })}
-              discard={() => change({ modelingDrafts: withoutDraft() })}
-              mode={mode}
-              setMode={nextMode => change({ modelingEditors: editSelection({ file, revisionId, mode: nextMode }) })}
-              element={element}
-              selectElement={setElement}
-              remote={remote}
-              stale={run.baselineId !== baselineId}
-              saved={save}
-              adopted={editor => setLoaded({ key, result: { ok: true, editor: { ...opened, ...editor } } })}
+        {editable && run.baselineId === baselineId && catalog && !!catalog.files?.length && (
+          <div className={css.actions}>
+            <Input
+              className={css.field}
+              aria-label={t('modelingReviewInstruction')}
+              placeholder={t('modelingReviewInstruction')}
+              value={instruction}
+              maxLength={3000}
+              onChange={event => change({ modelingReviewRequests: { ...view.modelingReviewRequests, [reviewKey]: event.target.value } })}
             />
-            {savedMessage && (
-              <p
-                className={css.notice}
-                role="status"
-              >
-                {t('modelEditorSaved')}{' · '}{savedMessage}
-              </p>
-            )}
-          </>
+            <Button
+              className={css.secondary}
+              variant="outline"
+              disabled={!reviewEnabled}
+              onClick={() => startAlignment(run.feature.id, { modelRunId: run.id, revisionId, instruction: instruction.trim() || undefined })}
+            >
+              {t('modelingStage_alignment')}
+            </Button>
+          </div>
         )}
-        {!result && file && editable && (
+        {requirements.length > 0 && (
+          <label className={css.labeledField}>
+            <span>
+              {t('modelingRequirement')}
+            </span>
+            <select
+              aria-label={t('modelingRequirement')}
+              data-unlinked={linkedIds && !linkedIds.has(requirementId ?? '')}
+              value={requirementId}
+              onChange={event => selectRequirement(event.target.value)}
+            >
+              {requirements.map(item => (
+                <option
+                  key={item.requirement_id}
+                  value={item.requirement_id}
+                  data-unlinked={linkedIds && !linkedIds.has(item.requirement_id)}
+                  data-note={linkedIds && !linkedIds.has(item.requirement_id) ? t('modelingUnlinkedLabel') : undefined}
+                  aria-description={linkedIds && !linkedIds.has(item.requirement_id) ? t('modelingUnlinkedLabel') : undefined}
+                >
+                  {item.requirement_id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {!current && (
           <p
-            className={css.caption}
+            className={traceError ? css.error : css.caption}
             role="status"
           >
-            {t('modelEditorLoading')}
+            {traceError ? t('modelingNoLocation') : requirementsPath && !traceInput.loaded ? t('modelingLoading') : t('modelingNoRequirements')}
           </p>
         )}
-        {result?.ok === false && (
-          <div
-            className={css.error}
-            role="alert"
-          >
-            <strong>
-              {t(`modelingError_${result.problem ?? 'unavailable'}`)}
-            </strong>
-            {result.detail && (
-              <span>
-                {result.detail}
-              </span>
+        {current && (
+          <div className={css.trace}>
+            <p className={css.location}>
+              {current.source_location.section}{' · '}{current.source_location.start_line}–{current.source_location.end_line}
+            </p>
+            <blockquote className={css.quote}>
+              {current.source_text}
+            </blockquote>
+            {source && (
+              <div className={css.actions}>
+                <Button
+                  className={css.secondary}
+                  variant="outline"
+                  onClick={() => openFile(source.path)}
+                >
+                  {t('modelingOpenSource')}
+                </Button>
+              </div>
+            )}
+            <p
+              className={css.badge}
+              data-state={review ? 'partial' : mapping?.status ?? 'pending'}
+            >
+              {review ? t('modelEditorReview') : mapping ? t(`modelingCoverage_${mapping.status}`) : t('modelEditorNoMap')}
+            </p>
+            {mapping?.reason && (
+              <p className={css.caption}>
+                {mapping.reason}
+              </p>
+            )}
+            {mapping && (mapping.assertions.length > 0 || mapping.uncovered_assertions.length > 0) && (
+              <details key={requirementId}>
+                <summary>
+                  {t('modelingAssertion')}{' ('}{mapping.assertions.length}{') · '}{t('modelingGap')}{' ('}{mapping.uncovered_assertions.length}{')'}
+                </summary>
+                {mapping.assertions.map(assertion => (
+                  <p
+                    key={assertion}
+                    className={css.assertion}
+                  >
+                    <strong>
+                      {t('modelingAssertion')}
+                    </strong>
+                    <span>
+                      {assertion}
+                    </span>
+                  </p>
+                ))}
+                {mapping.uncovered_assertions.map(assertion => (
+                  <p
+                    key={assertion}
+                    className={css.assertion}
+                    data-state="partial"
+                  >
+                    <strong>
+                      {t('modelingGap')}
+                    </strong>
+                    <span>
+                      {assertion}
+                    </span>
+                  </p>
+                ))}
+              </details>
             )}
           </div>
         )}
       </div>
-      {(requirements.length > 0 || opened) && (
-        <div className={css.card}>
-          {requirements.length > 0 && (
-            <label className={css.labeledField}>
-              <span>
-                {t('modelingRequirement')}
-              </span>
-              <select
-                aria-label={t('modelingRequirement')}
-                value={requirementId}
-                onChange={event => {
-                  const id = event.target.value
-                  setRequirementId(id)
-                  const reference = coverage.find(item => item.requirement_id === id)?.artifacts[0]
-                  if (!reference) return
-                  const [path, name] = reference.split('#')
-                  const target = modelKinds.find(candidate => path?.startsWith(modelLocation[candidate]!))
-                  if (path && target && dsl.some(artifact => artifact.path === directory + path)) show(target, path, name)
-                }}
-              >
-                <option value="">
-                  {t('modelingSelect')}
-                </option>
-                {requirements.map(item => (
-                  <option
-                    key={item.requirement_id}
-                    value={item.requirement_id}
-                  >
-                    {item.requirement_id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {opened && !opened.map && (
-            <p className={css.empty}>
-              {t('modelEditorNoMap')}
-            </p>
-          )}
-          {element && opened?.map && (
-            <div className={css.trace}>
-              <strong>
-                {t('modelEditorRelated')}
-              </strong>
-              {related.length > 0 ? (
-                <div className={css.links}>
-                  {related.map(item => (
-                    <Button
-                      key={item.requirement_id}
-                      className={css.fileButton}
-                      variant="ghost"
-                      onClick={() => setRequirementId(item.requirement_id)}
-                    >
-                      {item.requirement_id}
-                    </Button>
-                  ))}
-                </div>
-              ) : (
-                <p className={css.caption}>
-                  {t('modelingNoLocation')}
-                </p>
-              )}
-            </div>
-          )}
-          {current && (
-            <div className={css.trace}>
-              <p className={css.location}>
-                {current.source_location.section}{' · '}{current.source_location.start_line}–{current.source_location.end_line}
-              </p>
-              <blockquote className={css.quote}>
-                {current.source_text}
-              </blockquote>
-              {source && (
-                <div className={css.actions}>
-                  <Button
-                    className={css.secondary}
-                    variant="outline"
-                    onClick={() => openFile(source.path)}
-                  >
-                    {t('modelingOpenSource')}
-                  </Button>
-                </div>
-              )}
-              <p
-                className={css.badge}
-                data-state={review ? 'partial' : mapping?.status ?? 'pending'}
-              >
-                {review ? t('modelEditorReview') : mapping ? t(`modelingCoverage_${mapping.status as 'covered' | 'partial' | 'missing' | 'non_testable' | 'external_dependency' | 'deferred'}`) : t('modelEditorNoMap')}
-              </p>
-              {mapping?.reason && (
-                <p className={css.caption}>
-                  {mapping.reason}
-                </p>
-              )}
-              {mapping?.assertions.map(assertion => (
-                <p
-                  key={assertion}
-                  className={css.assertion}
-                >
-                  <strong>
-                    {t('modelingAssertion')}
-                  </strong>
-                  <span>
-                    {assertion}
-                  </span>
-                </p>
-              ))}
-              {mapping?.uncovered_assertions.map(assertion => (
-                <p
-                  key={assertion}
-                  className={css.assertion}
-                  data-state="partial"
-                >
-                  <strong>
-                    {t('modelingGap')}
-                  </strong>
-                  <span>
-                    {assertion}
-                  </span>
-                </p>
-              ))}
-              <div className={css.links}>
-                {mapping?.artifacts.map(location => {
-                  const [path, name] = location.split('#')
-                  const target = modelKinds.find(candidate => path?.startsWith(modelLocation[candidate]!))
-                  return target && path && dsl.some(artifact => artifact.path === directory + path) ? (
-                    <Button
-                      key={location}
-                      className={css.fileButton}
-                      variant="ghost"
-                      onClick={() => show(target, path, name)}
-                    >
-                      {location}
-                    </Button>
-                  ) : null
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-      {traceError && (
+      {indexResult?.ok === false && (
         <p
           className={css.error}
           role="alert"
         >
-          {t('modelingNoLocation')}
+          {t(`modelingError_${indexResult.problem ?? 'unavailable'}`)}
+          {revisionId && (
+            <Button
+              variant="outline"
+              onClick={() => change({ modelingEditors: editSelection({ file: '', revisionId: null }) })}
+            >
+              {t('modelEditorOriginal')}
+            </Button>
+          )}
         </p>
+      )}
+      {(current || repairFile) && (
+        <div className={css.card}>
+          <h3>
+            {t('modelingLinkedModels')}
+          </h3>
+          {groups.size > 0 ? (
+            <>
+              <div
+                className={css.modelKinds}
+                role="group"
+                aria-label={t('modelingLinkedModels')}
+              >
+                {modelKinds.map(item => (
+                  <Button
+                    key={item}
+                    variant={kind === item ? 'primary' : 'outline'}
+                    className={kind === item ? css.primary : css.secondary}
+                    aria-pressed={kind === item}
+                    disabled={!groups.has(item)}
+                    onClick={() => show(item, '')}
+                  >
+                    {item}{' ('}{groups.get(item)?.size ?? 0}{')'}
+                  </Button>
+                ))}
+              </div>
+              <label className={css.labeledField}>
+                <span>
+                  {t('artifacts')}
+                </span>
+                <select
+                  aria-label={t('artifacts')}
+                  value={file}
+                  onChange={event => kind && show(kind, event.target.value)}
+                >
+                  {[...models?.keys() ?? []].map(path => (
+                    <option
+                      key={path}
+                      value={path}
+                    >
+                      {path}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {elements && elements.size > 1 && (
+                <label className={css.labeledField}>
+                  <span>
+                    {t('modelingElement')}
+                  </span>
+                  <select
+                    value={elements.has(element) ? element : ''}
+                    onChange={event => setElement(event.target.value)}
+                  >
+                    {!elements.has(element) && (
+                      <option value="">
+                        {element}
+                      </option>
+                    )}
+                    {[...elements].map(name => (
+                      <option
+                        key={name}
+                        value={name}
+                      >
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </>
+          ) : (
+            <p className={css.empty}>
+              {editable && !indexResult ? t('modelingLoading') : coverage ? t('modelingNoLinkedModels') : t('modelEditorNoMap')}
+            </p>
+          )}
+          {opened && kind && remote && (
+            <>
+              <div className={css.previewHeader}>
+                <Button
+                  className={css.secondary}
+                  variant="outline"
+                  onClick={() => openFile(diskPath)}
+                >
+                  {t('modelingOpenFile')}
+                </Button>
+              </div>
+              <ModelFileEditor
+                key={key}
+                t={t}
+                runId={run.id}
+                file={file}
+                kind={kind}
+                revisionId={revisionId}
+                opened={opened}
+                draft={view.modelingDrafts?.[key]}
+                changeDraft={value => change({ modelingDrafts: { ...view.modelingDrafts, [key]: value } })}
+                discard={() => change({ modelingDrafts: withoutDraft() })}
+                mode={mode}
+                setMode={nextMode => change({ modelingEditors: editSelection({ file, revisionId, mode: nextMode }) })}
+                element={element}
+                selectElement={setElement}
+                remote={remote}
+                stale={run.baselineId !== baselineId}
+                saved={save}
+                adopted={editor => {
+                  setLoaded({ key, result: { ok: true, editor: { ...opened, ...editor } } })
+                  setIndex({ revision: revisionId, result: { ok: true, editor: { ...catalog, ...editor } } })
+                }}
+              />
+              {savedMessage && (
+                <p
+                  className={css.notice}
+                  role="status"
+                >
+                  {t('modelEditorSaved')}{' · '}{savedMessage}
+                </p>
+              )}
+            </>
+          )}
+          {!result && file && editable && (
+            <p
+              className={css.caption}
+              role="status"
+            >
+              {t('modelEditorLoading')}
+            </p>
+          )}
+          {result?.ok === false && (
+            <div
+              className={css.error}
+              role="alert"
+            >
+              <strong>
+                {t(`modelingError_${result.problem ?? 'unavailable'}`)}
+              </strong>
+              {result.detail && (
+                <span>
+                  {result.detail}
+                </span>
+              )}
+            </div>
+          )}
+          {element && opened && related.length > 0 && (
+            <div className={css.trace}>
+              <strong>
+                {t('modelEditorRelated')}
+              </strong>
+              <div className={css.links}>
+                {related.map(item => (
+                  <Button
+                    key={item.requirement_id}
+                    className={css.fileButton}
+                    variant="ghost"
+                    onClick={() => selectRequirement(item.requirement_id, file)}
+                  >
+                    {item.requirement_id}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       )}
     </>
   )
