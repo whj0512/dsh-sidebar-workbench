@@ -24,7 +24,7 @@ export function BatchQueue({ t, batch, busy, navigate, control, current }: {
       <h3>
         {t('batchQueue')}
       </h3>
-      <p className={css.caption}>
+      <p className={`${css.path} ${css.testcaseMeta}`}>
         {t('batchVersion', { version: batch.materialLabel })}{' · '}{batch.id}
       </p>
       <p className={css.caption}>
@@ -40,13 +40,22 @@ export function BatchQueue({ t, batch, busy, navigate, control, current }: {
           return (
             <li
               key={item.featureId}
-              className={css.card}
+              className={css.batchItem}
+              data-state={item.state}
             >
-              <strong>
-                {item.name}
-              </strong>
+              <div className={css.batchItemHeader}>
+                <strong>
+                  {item.name}
+                </strong>
+                <span
+                  className={css.badge}
+                  data-state={item.state}
+                >
+                  {t(label)}
+                </span>
+              </div>
               <p className={css.caption}>
-                {t(steps[item.step])}{' · '}{t(label)}
+                {t(steps[item.step])}
               </p>
               {item.detail && (
                 <p className={css.path}>
@@ -57,6 +66,7 @@ export function BatchQueue({ t, batch, busy, navigate, control, current }: {
               <div className={css.actions}>
                 {item.runId && (
                   <Button
+                    className={css.secondary}
                     variant="outline"
                     onClick={() => navigate(item.runId!)}
                   >
@@ -65,6 +75,7 @@ export function BatchQueue({ t, batch, busy, navigate, control, current }: {
                 )}
                 {active && (
                   <Button
+                    className={css.secondary}
                     variant="outline"
                     disabled={busy}
                     onClick={() => control('cancel-batch-feature', item.featureId)}
@@ -74,6 +85,7 @@ export function BatchQueue({ t, batch, busy, navigate, control, current }: {
                 )}
                 {current && !active && item.state !== 'succeeded' && (
                   <Button
+                    className={css.secondary}
                     variant="outline"
                     disabled={busy}
                     onClick={() => control('retry-batch-feature', item.featureId)}
@@ -143,9 +155,12 @@ export function TestcasePanel({ t, view, change, result, runs, remote, openFile,
 
   return (
     <div className={css.card}>
-      <label>
-        {t('modelingFeatures')}
+      <label className={css.labeledField}>
+        <span>
+          {t('modelingFeatures')}
+        </span>
         <select
+          aria-label={t('modelingFeatures')}
           value={feature?.id ?? ''}
           disabled={!features.length}
           onChange={event => change({ modelingFeature: event.target.value, testcaseRun: undefined })}
@@ -161,12 +176,13 @@ export function TestcasePanel({ t, view, change, result, runs, remote, openFile,
         </select>
       </label>
       {model && (
-        <p className={css.path}>
+        <p className={`${css.path} ${css.testcaseMeta}`}>
           {t('testcaseModel', { id: model.id })}
         </p>
       )}
       <div className={css.actions}>
         <Button
+          className={css.primary}
           variant="primary"
           disabled={busy || blocked || !model?.alignmentReady || !result.modelingMaxConcurrency}
           onClick={() => model && start(model)}
@@ -174,6 +190,7 @@ export function TestcasePanel({ t, view, change, result, runs, remote, openFile,
           {t('testcaseRegenerate')}
         </Button>
         <Button
+          className={css.secondary}
           variant="outline"
           onClick={() => change({ page: 'models', modelingFeature: feature?.id, modelingRun: model?.id })}
         >
@@ -181,28 +198,34 @@ export function TestcasePanel({ t, view, change, result, runs, remote, openFile,
         </Button>
       </div>
       {(!model?.alignmentReady || !result.modelingMaxConcurrency) && (
-        <p className={css.notice}>
+        <p className={`${css.notice} ${css.testcaseNotice}`}>
           {t(result.modelingMaxConcurrency ? 'testcaseBlocked' : 'testcaseUnavailable')}
         </p>
       )}
       {priorProblem && priorProblem.baselineId === result.baseline?.id && (
-        <Button
-          variant="outline"
-          onClick={() => change({ page: 'modeling-run', modelingRun: priorProblem.id, modelingBatch: priorProblem.batchId })}
-        >
-          {t(priorProblem.operation === 'alignment' ? 'modelingRepairReview' : 'issues')}
-        </Button>
+        <div className={css.actions}>
+          <Button
+            className={css.secondary}
+            variant="outline"
+            onClick={() => change({ page: 'modeling-run', modelingRun: priorProblem.id, modelingBatch: priorProblem.batchId })}
+          >
+            {t(priorProblem.operation === 'alignment' ? 'modelingRepairReview' : 'issues')}
+          </Button>
+        </div>
       )}
       {!workbook && (
-        <p>
+        <p className={css.empty}>
           {t('testcaseNone')}
         </p>
       )}
       {version && workbook && (
         <>
-          <label>
-            {t('testcaseHistory')}
+          <label className={`${css.labeledField} ${css.testcaseSection}`}>
+            <span>
+              {t('testcaseHistory')}
+            </span>
             <select
+              aria-label={t('testcaseHistory')}
               value={version.id}
               onChange={event => change({ testcaseRun: event.target.value })}
             >
@@ -216,16 +239,20 @@ export function TestcasePanel({ t, view, change, result, runs, remote, openFile,
               ))}
             </select>
           </label>
-          <p className={css.path}>
+          <p className={`${css.path} ${css.testcaseMeta}`}>
             {t('testcaseVersion', { id: version.id })}{' · '}{t('testcaseModel', { id: version.testModelRunId ?? '' })}
           </p>
           {readError && (
-            <p role="alert">
+            <p
+              className={css.error}
+              role="alert"
+            >
               {t('testcaseReadError')}
             </p>
           )}
           <div className={css.actions}>
             <Button
+              className={css.secondary}
               variant="outline"
               disabled={!readable}
               onClick={() => openFile(workbook.path)}
@@ -233,6 +260,7 @@ export function TestcasePanel({ t, view, change, result, runs, remote, openFile,
               {t('testcaseOpen')}
             </Button>
             <Button
+              className={css.secondary}
               variant="outline"
               disabled={!readable || downloading}
               onClick={() => void download()}

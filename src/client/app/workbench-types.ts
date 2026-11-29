@@ -8,9 +8,12 @@ import type { ModelingAction, ModelingResult } from '../../shared/modeling-api.t
 import type {} from '../i18n/locales.ts'
 import type { DataSnapshot } from '../state/data.ts'
 import type { SidebarRightTabInfo } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { GraphAction, GraphResult } from '../../shared/graph-api.ts'
+
 /** Bound once per Session by the Slot registration. */
 export interface WorkbenchInjected {
   itemization?: (request: Omit<ItemizationCommand, 'sessionId' | 'workspaceId'>) => Promise<ItemizationResult>
+  graph?: (request: GraphAction) => Promise<GraphResult>
   modeling?: (request: ModelingAction) => Promise<ModelingResult>
   openModelSession?: (id: string) => void
   listFiles?: (query: string) => Promise<NonNullable<import('../../shared/project.ts').ProjectResult['files']>>

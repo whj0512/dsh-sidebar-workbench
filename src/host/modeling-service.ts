@@ -296,7 +296,8 @@ export class ModelingService {
     }
     const model = current?.baselineId === run.baselineId ? current.models.find(row => row.featureId === run.feature.id) : undefined
     if (model && model.runId !== run.alignmentInput.modelRunId) throw new ModelProblemError('changed', 'Choose the review of the current model')
-    await this.repairReports(run)
+    const reports = await this.repairReports(run)
+    if (request.rebuild && !needsModelingRestart(reports.issues)) throw new ModelProblemError('validation', 'No upstream blocker calls for a rebuild')
     const step = request.rebuild ? 'dsl' : 'alignment'
     const next: BatchItem = { featureId: run.feature.id, name: run.feature.name, step, state: 'queued', key: randomUUID(),
       runId: run.id, modelRunId: run.alignmentInput.modelRunId, reportRunId: run.id,

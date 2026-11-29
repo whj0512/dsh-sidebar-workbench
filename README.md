@@ -223,3 +223,9 @@ Flow 仍使用 Host 的 `modelEditor.converterBaseUrl` 转换 DSL，默认
 在「测试用例」选择功能，可查看最近有效的测试、覆盖映射、未覆盖项、历史版本和 Excel。点击「重新生成测试」复用当前已采用且有效的对齐模型。运行目录中的 `testcase/` 保存工作簿、断言映射和校验依据。
 
 测试执行需要在 DSH 执行 preset 中注册 `requirement-to-testcase` 与 `requirement-analysis-pipeline`，并保留各技能的正式脚本。`itemization.pythonExecutable` 指定同时安装 textX 和 `openpyxl` 的解释器。`itemization.modelingMaxConcurrency` 控制 Host 上阶段 7 的执行并发，默认为 1。配置或源码更新后重建插件并重启对应 Host。 [实施与验收记录](docs/阶段验收/阶段07-P03-P04-P06.md)
+
+## 阶段 8 本地关系与 TTL 校验
+
+从「图谱」按功能或关系类型查看本地关系和原文证据。选择功能，点击「预检转换范围」，核对纳入、排除及其原因后，点击「生成并校验 TTL」。当前发布且通过语法和统一校验的模型可纳入。已采用对齐状态单独显示。
+
+执行 preset 需注册 `dsl-to-ttl` 并保留转换脚本及 grammar。`itemization.pythonExecutable` 指定已安装 `textX` 和 `rdflib` 的 Python。工作台在 `workbench-runs/<runId>/graph/` 保存 ABox、名称映射、校验报告和交付清单。通过校验后可下载 TTL，「更多 → 运行记录」可进入同一运行的详情。阶段 9.1 在本阶段人工审核通过后启动。 [阶段 8 验收记录](docs/阶段验收/阶段08-P07.md)

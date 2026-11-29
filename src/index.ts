@@ -23,13 +23,17 @@ import { languageServiceUrlsSchema } from './shared/model-editor.ts'
 import { converterUrlSchema, defaultConverterUrl } from './host/model-editor-converter.ts'
 import { batchRecordSchema } from './shared/testcase-api.ts'
 
+import { graphCommandSchema, type GraphCommand, type GraphResult } from './shared/graph-api.ts'
+import { GraphService } from './host/graph-service.ts'
+import { createGraphRuntime } from './host/graph-runtime.ts'
+
 export const inject = ['workspaceRegistry', 'storageDomain', 'typert', 'remoteAccess']
 declare module '@deepseek-ai/cordis' { interface Context { workbenchProjects: WorkbenchProjects } }
 
 /** Thin Remote owner. Non-owner peers are denied until a resource-scoped policy is integrated. */
 class WorkbenchProjects extends TypertRemoteService {
   constructor(ctx: Context, private readonly projects: ProjectService, private readonly itemizations: ItemizationService,
-    private readonly models: ModelingService, private readonly commits: ModelCommitQueue) { super(ctx, 'workbenchProjects', { namespace: 'workbench' }) }
+    private readonly models: ModelingService, private readonly commits: ModelCommitQueue, private readonly graphs: GraphService) { super(ctx, 'workbenchProjects', { namespace: 'workbench' }) }
   /** @param request - Workspace-scoped command. @returns Durable project response; unavailable executors remain disabled. */
   @Remote('command')
   async command(request: ProjectCommand): Promise<ProjectResult> {
@@ -56,6 +60,11 @@ class WorkbenchProjects extends TypertRemoteService {
     if (!result.ok || !result.project) return { ok: false, problem: result.problem ?? 'identity' }
     return this.commits.run(result.project.projectId, () => this.itemizations.execute(command))
   }
+  @Remote('graph')
+  graph(request: GraphCommand): Promise<GraphResult> {
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') return Promise.resolve({ ok: false, problem: 'permission' })
+    return this.graphs.execute(graphCommandSchema.parse(request))
+  }
   @Remote('modeling')
   modeling(request: ModelingCommand): Promise<ModelingResult> {
     if (this.ctx.invocation?.peer.principal.kind !== 'owner') return Promise.resolve({ ok: false, problem: 'permission' })
@@ -75,12 +84,15 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
   ctx.effect(() => () => domain.close(), 'workbench: storage lifetime')
   const table = domain.table('bindings')
   const runTable = domain.table('runs')
-  const runs = new RunService({ list: () => [...runTable.entries()].map(([, value]) => value), put: run => runTable.put(run.id, run) }, async binding => {
+  const runRepository = { list: () => [...runTable.entries()].map(([, value]) => value),
+    put: (run: import('./host/run-service.ts').DurableRun) => runTable.put(run.id, run) }
+  let graphs: GraphService | undefined
+  const runs = new RunService(runRepository, async binding => {
     const current = table.get(binding.workspaceId)
     const ws = ctx.workspaceRegistry.list().find(w => w.id === binding.workspaceId)
     if (!ws || !current || current.status !== 'active' || current.revision !== binding.revision || current.projectId !== binding.projectId || ws.path !== binding.root) throw new ProjectError('identity')
     await confined(ws.path, '.workbench/project.json')
-  }, () => false)
+  }, operation => operation === 'ttl' && !!graphs?.available)
   ctx.effect(() => () => runs.close(), 'workbench: run lifetime')
   await runs.recover()
   let itemizations: ItemizationService | undefined
@@ -90,6 +102,15 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
     list: () => [...table.entries()].map(([, value]) => value), put: binding => table.put(binding.workspaceId, binding),
   }, id => runs.unsettled(id).length > 0 || !!itemizations?.unsettled(id) || !!models?.unsettled(id), limits)
   ctx.effect(() => () => projects.close(), 'workbench: project lifetime')
+  const graphService = graphs = new GraphService(projects, runRepository, runs, commits, limits.maxMaterialBytes,
+    execution.modelingStageTimeoutMs, error => ctx.logger.warn(`Workbench graph: ${error instanceof Error ? error.message : 'unknown failure'}`))
+  await graphService.recover()
+  ctx.effect(() => () => graphService.close(), 'workbench: graph lifetime')
+  ctx.inject(['agents', 'agentPresets', 'skills'], child => {
+    const runtime = createGraphRuntime(child, execution, limits.maxMaterialBytes)
+    graphService.setRuntime(runtime)
+    child.effect(() => () => graphService.detachRuntime(runtime), 'workbench: graph providers')
+  })
   const executionTable = domain.table('itemizations')
   itemizations = new ItemizationService(projects, { list: () => [...executionTable.entries()].map(([, value]) => value), put: run => executionTable.put(run.id, run) },
     execution, limits, error => ctx.logger.warn(`Workbench itemization: ${error instanceof Error ? error.message : 'unknown failure'}`))
@@ -119,5 +140,5 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
   ctx.effect(() => ctx.typert.register({ package: remoteContribution.package, face: 'host', schemas: [],
     model: { services: [], events: [], objects: [] }, invocations: remoteContribution.descriptors,
   }), 'workbench: strict remote descriptors')
-  new WorkbenchProjects(ctx, projects, service, modelService, commits)
+  new WorkbenchProjects(ctx, projects, service, modelService, commits, graphService)
 }

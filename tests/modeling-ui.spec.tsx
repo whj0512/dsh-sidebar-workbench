@@ -80,7 +80,7 @@ it.each(['context', 'dsl'])('starts Agent repair from a %s alignment blocker', a
     alignmentInput: { modelRunId: modelId, revisionId: null }, review: { passed: false, report: path, publication: 1, changes: 0, issues: 1 } }
   const remote = vi.fn(async (request: ModelingAction): Promise<ModelingResult> => {
     if (request.action === 'artifact') return { ok: true, content: JSON.stringify({ source, issues: kind === 'context'
-      ? [{ message: 'Context parsing needs review: {"errors":["Wrong heading at line 32"]}', blocking: true }]
+      ? [{ category: 'validation', message: 'requirements[0].source_location.section 章节不一致；需 Context 回调修正。', requirementId: 'REQ-1', blocking: true }]
       : [{ message: 'Use a declared Statechart state', file, line: 2, requirementId: 'REQ-1', blocking: true }] }) }
     if (request.action === 'editor-index') return { ok: true, editor: { files: [file] } }
     if (request.action === 'editor-open' || request.action === 'start-repair') return { ok: false, problem: 'validation' }
@@ -110,7 +110,8 @@ it.each(['context', 'dsl'])('starts Agent repair from a %s alignment blocker', a
   fireEvent.click(result.getByRole('button', { name: en.modelingRepairAgent }))
   await waitFor(() => expect(remote).toHaveBeenCalledWith(expect.objectContaining({ action: 'start-repair', runId: reviewId })))
   if (kind === 'context') {
-    expect(result.getByText('Wrong heading at line 32')).toBeTruthy()
+    expect(result.getByText(en.modelingRebuildReasons)).toBeTruthy()
+    expect(result.getByText(/REQ-1 · source_location\.section/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.modelingAlignmentRepeat })).toBeNull()
     fireEvent.click(result.getByRole('button', { name: en.modelingRepairRequirements }))
     expect(openFile).toHaveBeenCalledWith(requirements)

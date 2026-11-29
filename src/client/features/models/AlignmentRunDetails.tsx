@@ -1,7 +1,7 @@
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import { useId } from 'react'
 import { z } from 'zod'
-import { contextDiagnostics, needsModelingRestart } from '../../../shared/alignment-diagnostics.ts'
+import { contextDiagnostics, contextTarget, needsModelingRestart } from '../../../shared/alignment-diagnostics.ts'
 import { RunTaskFrame, type RunDetailsProps } from './RunTaskFrame.tsx'
 import { alignmentReviewStatus } from './modeling-run-presentation.ts'
 import { useModelReviewReport, type ReviewRemote } from './useModelReviewReport.ts'
@@ -332,6 +332,23 @@ export function AlignmentRunDetails({ remote, repeat, showModels, repairWithAgen
                       >
                         {t('modelingFullRebuildHint')}
                       </p>
+                      <details>
+                        <summary>
+                          {t('modelingRebuildReasons')}
+                        </summary>
+                        <ul>
+                          {report.issues.filter(raw => needsModelingRestart([raw])).map((raw, index) => {
+                            const target = contextTarget(raw)
+                            const item = issue.safeParse(raw).data
+                            if (!item) return null
+                            return (
+                              <li key={index}>
+                                {[target?.id ?? target?.namedId, target?.field, item.message].filter(Boolean).join(' · ')}
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </details>
                     </div>
                   )}
                   <div className={css.actions}>

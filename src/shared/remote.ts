@@ -4,6 +4,8 @@ import { commandSchema, resultSchema, type ProjectCommand, type ProjectResult } 
 import { itemizationCommandSchema, itemizationResultSchema, type ItemizationCommand, type ItemizationResult } from './itemization-api.ts'
 import { modelingCommandSchema, modelingResultSchema, type ModelingCommand, type ModelingResult } from './modeling-api.ts'
 
+import { graphCommandSchema, graphResultSchema, type GraphCommand, type GraphResult } from './graph-api.ts'
+
 const descriptor: InvocationDescriptor = {
   id: 'dsh-plugin-sidebar-workbench#workbench/command', service: 'workbenchProjects', namespace: 'workbench', method: 'command',
   invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json',
@@ -22,10 +24,17 @@ const modeling: InvocationDescriptor = {
     codec: { mode: 'strict', typeSymbol: 'WorkbenchModelingCommandV1', create: () => modelingCommandSchema } }],
   result: { mode: 'strict', typeSymbol: 'WorkbenchModelingResultV1', create: () => modelingResultSchema },
 }
-export const remoteContribution: TypertRemoteContribution = { package: 'dsh-plugin-sidebar-workbench', descriptors: [descriptor, itemization, modeling] }
+const graph: InvocationDescriptor = {
+  id: 'dsh-plugin-sidebar-workbench#workbench/graph', service: 'workbenchProjects', namespace: 'workbench', method: 'graph',
+  invocation: { kind: 'direct' }, parameters: [{ name: 'request', wire: 'request', source: 'json',
+    codec: { mode: 'strict', typeSymbol: 'WorkbenchGraphCommandV1', create: () => graphCommandSchema } }],
+  result: { mode: 'strict', typeSymbol: 'WorkbenchGraphResultV1', create: () => graphResultSchema },
+}
+export const remoteContribution: TypertRemoteContribution = { package: 'dsh-plugin-sidebar-workbench', descriptors: [descriptor, itemization, modeling, graph] }
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespaceMap {
     workbench: { command(request: ProjectCommand): Promise<RemoteResult<ProjectResult>>; itemization(request: ItemizationCommand): Promise<RemoteResult<ItemizationResult>>
-      modeling(request: ModelingCommand): Promise<RemoteResult<ModelingResult>> }
+      modeling(request: ModelingCommand): Promise<RemoteResult<ModelingResult>>
+      graph(request: GraphCommand): Promise<RemoteResult<GraphResult>> }
   }
 }

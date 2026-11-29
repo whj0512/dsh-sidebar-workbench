@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { contextFieldPattern, executionDiagnostic } from '../shared/alignment-diagnostics.ts'
 import { alignmentProposalSchema, type ReviewIssue } from '../shared/modeling-api.ts'
 import { checkedDelta, relationDeltaSchema, type RelationDelta, type RelationSeed } from './modeling-relations.ts'
 import { normalizeStatechartActions } from './model-editor-converter.ts'
@@ -134,7 +135,10 @@ export function alignmentChanges(value: unknown, models: readonly ModelSource[],
     file.text = file.text.slice(0, first) + after + file.text.slice(first + before.length)
   }
   for (const issue of proposal.issues) {
-    if ((issue.file && !next.has(issue.file)) || (issue.requirementId && !byId.has(issue.requirementId))) {
+    if (issue.category === 'context' && (executionDiagnostic(issue.message) || !issue.requirementId ||
+      !byId.has(issue.requirementId) || !contextFieldPattern.test(issue.fieldPath ?? ''))) {
+      issues.push({ message: `Invalid context diagnostic (requirement ID or field): ${issue.message}`, blocking: true })
+    } else if ((issue.file && !next.has(issue.file)) || (issue.requirementId && !byId.has(issue.requirementId))) {
       issues.push({ message: `Unverified issue location: ${issue.message}`, blocking: true })
     } else issues.push(issue)
   }

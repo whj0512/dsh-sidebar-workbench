@@ -20,6 +20,7 @@ import stylesheet from './styles/Workbench.module.css?inline'
 import itemizationStylesheet from './features/project/ItemizationPanel.module.css?inline'
 import flowStylesheet from './features/models/flow/canvas.css?inline'
 import modelingStylesheet from './features/models/ModelingPanel.module.css?inline'
+import graphStylesheet from './features/graph/GraphPanel.module.css?inline'
 
 export const inject = ['slots', 'locale', 'sidebarRightTabs', 'workspaces', 'remote', 'uiWorkspace']
 
@@ -50,7 +51,7 @@ function install(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = WORKBENCH_ID
-    style.textContent = `${stylesheet}\n${itemizationStylesheet}\n${modelingStylesheet}\n${flowStylesheet}`
+    style.textContent = `${stylesheet}\n${itemizationStylesheet}\n${modelingStylesheet}\n${flowStylesheet}\n${graphStylesheet}`
     document.head.append(style)
     return () => style.remove()
   }, 'workbench: stylesheet') // Register the stylesheet for the workbench
@@ -68,6 +69,13 @@ function install(ctx: Context): void {
             return response.value
           },
           openModelSession: navigation ? id => navigation.openSession(id) : undefined,
+          graph: async request => {
+            const snapshot = data.source(sessionId).getSnapshot()
+            if (snapshot.phase !== 'ready' || !snapshot.workspace) return { ok: false, problem: 'unbound' }
+            const response = await ctx.remote.workbench.graph({ ...request, sessionId, workspaceId: snapshot.workspace.workspaceId })
+            if (!response.ok) throw new Error(response.error.code)
+            return response.value
+          },
           modeling: async request => {
             const snapshot = data.source(sessionId).getSnapshot()
             if (snapshot.phase !== 'ready' || !snapshot.workspace) return { ok: false, problem: 'unbound' }

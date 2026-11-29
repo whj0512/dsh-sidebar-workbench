@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { contextDiagnostics } from '../shared/alignment-diagnostics.ts'
+import { contextDiagnostics, contextTarget, executionDiagnostic, needsModelingRestart } from '../shared/alignment-diagnostics.ts'
+export { executionDiagnostic }
 import { modelKinds, type ModelKind } from '../shared/modeling-api.ts'
 import { editorKind } from './model-editor-store.ts'
 import { requirementsSchema, type ModelSource, type Requirements } from './modeling-validation.ts'
@@ -11,18 +12,36 @@ export function contextIssues(message: string, requirements?: Requirements, cove
     const match = indexed.exec(detail)
     const id = match && requirements?.requirements[Number(match[1])]?.requirement_id
     const refs = coverage?.find(item => item.requirement_id === id)?.artifacts
-    return { category: 'context', requirementId: id || undefined, field: match?.[2], fieldPath: match && detail.slice(match[0].indexOf('.') + 1).split(/\s/, 1)[0], blocking: true, message: detail,
+    return { category: 'context' as const, requirementId: id || undefined, field: match?.[2], fieldPath: match ? /^requirements\[\d+\]\.([\w.]+)/.exec(detail)?.[1] : undefined, blocking: true, message: detail,
       affectedModels: Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === 'string') : [] }
   })
 }
 
-type Diagnostic = { message: string; requirementId?: string; field?: string }
-export function repairTargets(issues: unknown[], requirements: Requirements) {
+type Diagnostic = { requirementId?: string; field?: string }
+export function repairTargets(issues: unknown[], requirements: Requirements, exactFields = false) {
   const result = new Map<string, Set<string>>()
   for (const raw of issues) {
-    if (!raw || typeof raw !== 'object' || !('message' in raw) || typeof raw.message !== 'string') continue
+    if (!needsModelingRestart([raw]) || !raw || typeof raw !== 'object' || !('message' in raw) || typeof raw.message !== 'string') continue
     const legacy = contextIssues(raw.message, requirements)
-    const diagnostics: Diagnostic[] = legacy.length ? legacy : [raw as Diagnostic]
+    let diagnostics: Diagnostic[] = legacy.length ? legacy : [raw as Diagnostic]
+    const target = contextTarget(raw)
+    if (target) {
+      const ids = requirements.requirements.map(row => row.requirement_id)
+      const id = target.index !== undefined ? ids[target.index] : target.namedId ?? target.id
+      const invalid = () => new Error(`Cannot uniquely map ${target.id ?? target.namedId ?? 'requirements[' + target.index + ']'}.${target.field} to the requirements snapshot`)
+      if (!id || target.id && target.id !== id || target.namedId && target.namedId !== id) throw invalid()
+      let selected = [id]
+      if (target.rangeEnd) {
+        const parts = /^(.*_)(\d+)$/.exec(id)
+        const end = target.rangeEnd.startsWith('REQ_') ? target.rangeEnd : id.replace(/[^_]+_[^_]+$/, target.rangeEnd)
+        if (!parts || !end || !end.startsWith(parts[1]!)) throw invalid()
+        selected = ids.slice(ids.indexOf(id), ids.indexOf(end) + 1)
+        if (selected.at(-1) !== end || selected[0] !== id || selected.some((entry, offset) =>
+          entry !== parts[1] + String(Number(parts[2]) + offset).padStart(parts[2]!.length, '0'))) throw invalid()
+      }
+      if (selected.some(key => ids.filter(entry => entry === key).length !== 1)) throw invalid()
+      diagnostics = selected.map(requirementId => ({ requirementId, field: exactFields ? target.field : target.field.split('.')[0] }))
+    }
     for (const diagnostic of diagnostics) {
       if (!diagnostic.requirementId || !diagnostic.field) continue
       if (!requirements.requirements.some(row => row.requirement_id === diagnostic.requirementId)) throw new Error('Repair report does not match the requirements snapshot')
@@ -81,33 +100,53 @@ const patchSchema = z.object({ requirement_id: z.string(), source_text: z.string
 }).strict()
 const proposal = z.object({ patches: z.array(patchSchema), models: z.array(z.object({ path: z.string(), text: z.string().min(1) }).strict()),
   unresolved: z.array(z.string()) }).strict()
-export const executionDiagnostic = (message: string) => /Agent turn ended with (?:TRANSPORT|TIMEOUT|MISSING_CREDENTIAL|INVALID_CREDENTIAL)\b|Configured model credentials are unavailable|Modeling stage .* exceeded/i.test(message)
 
 export async function localRepair(requirements: Requirements, rawSource: string, issues: unknown[], missing: ModelKind[],
   propose: (rows: Row[], missing: ModelKind[]) => Promise<unknown>) {
   const source = rawSource.replace(/\r\n/g, '\n')
   const targets = repairTargets(issues, requirements)
+  const reportedFields = repairTargets(issues.filter(issue => contextTarget(issue)), requirements, true)
   const rows = structuredClone(requirements.requirements)
   const pending = new Map<string, Set<string>>()
+  const blockers: string[] = []
   const changes: { requirementId: string; before: Row; after: Row }[] = []
   for (const row of rows) {
     const fields = targets.get(row.requirement_id)
     if (!fields) continue
     const unresolved = new Set(fields)
-    if (fields.has('source_location') || fields.has('source_text')) {
+    const reported = reportedFields.get(row.requirement_id)
+    if (reported && !reported.has('source_location') && !fields.has('source_text') &&
+      [...reported].some(field => field.startsWith('source_location.'))) {
+      const location = locate(source, row.source_text, row.source_location)
+      for (const field of ['section', 'start_line', 'end_line'] as const) {
+        if (!reported.has('source_location.' + field)) continue
+        if (!location || location[field] === row.source_location[field]) {
+          blockers.push(`${row.requirement_id}.source_location.${field}: the source does not establish a unique correction.`)
+        } else {
+          Object.assign(row.source_location, { [field]: location[field] })
+        }
+      }
+      unresolved.delete('source_location')
+    }
+    if (unresolved.has('source_location') || unresolved.has('source_text')) {
       const quote = row.source_text.replace(/\r\n/g, '\n')
       const verifiedQuote = tableQuote(source, quote, row.source_location) ?? quote
       const location = locate(source, verifiedQuote, row.source_location)
       if (location) {
+        if (reported?.has('source_location') && location.section === row.source_location.section &&
+          location.start_line === row.source_location.start_line && location.end_line === row.source_location.end_line) {
+          blockers.push(`${row.requirement_id}.source_location: the located source still has the reported section and lines. Review the source heading hierarchy.`)
+        }
+        if (!reported?.has('source_text') || verifiedQuote !== row.source_text) {
+          unresolved.delete('source_text')
+        }
         row.source_text = verifiedQuote
         row.source_location = location
         unresolved.delete('source_location')
-        unresolved.delete('source_text')
       }
     }
     if (unresolved.size) pending.set(row.requirement_id, unresolved)
   }
-  const blockers: string[] = []
   const additions: ModelSource[] = []
   if (pending.size || missing.length) {
     const answer = proposal.parse(await propose(structuredClone(rows.filter(row => pending.has(row.requirement_id))), missing))

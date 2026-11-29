@@ -150,6 +150,7 @@
 .panel .labeledField {
   display: grid;
   min-width: 0;
+  margin: 0;
   gap: 5px;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -158,8 +159,11 @@
 
 .panel :is(.labeledField, .filters) > select {
   appearance: none;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
   min-height: 36px;
+  box-sizing: border-box;
   padding: 7px 32px 7px 11px;
   border: 1px solid var(--workbench-line);
   border-radius: var(--dsw-radius-md);
@@ -171,12 +175,20 @@
   background-size: 5px 5px;
   background-repeat: no-repeat;
   font-size: 13px;
+  line-height: 1.4;
   text-overflow: ellipsis;
   cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.panel :is(.labeledField, .filters) > select:is(:hover, :focus-visible) {
+.panel :is(.labeledField, .filters) > select:is(:hover, :focus-visible):not(:disabled) {
   border-color: var(--workbench-accent);
+  background-color: color-mix(in srgb, var(--workbench-accent) 9%, var(--dsw-alias-bg-base));
+}
+
+.panel :is(.labeledField, .filters) > select:disabled {
+  cursor: not-allowed;
+  opacity: .55;
 }
 
 .panel select option {
@@ -507,8 +519,10 @@
 }
 
 .panel .primary {
+  border: 1px solid transparent;
   color: var(--dsw-alias-label-primary-foreground);
   background: var(--workbench-accent);
+  box-shadow: none;
 }
 
 .panel .secondary {
@@ -578,6 +592,7 @@
 
 @media (hover: hover) {
   .panel :is(.secondary, .fileButton):hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--workbench-accent) 55%, var(--dsw-alias-bg-base));
     background: color-mix(in srgb, var(--workbench-accent) 12%, var(--dsw-alias-bg-base));
   }
 
@@ -618,7 +633,7 @@
   --state-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 60%, var(--dsw-alias-label-primary));
 }
 
-.panel :is([data-state='interrupted'], [data-state='cancelling'], [data-state='partial'], [data-state='missing']) {
+.panel :is([data-state='interrupted'], [data-state='cancelling'], [data-state='partial'], [data-state='missing'], [data-state='blocked']) {
   --state-color: color-mix(in srgb, var(--dsw-alias-state-warn-label) 70%, var(--dsw-alias-label-primary));
 }
 
@@ -856,4 +871,42 @@
 .flowCanvas :global(.workbench-flow-widget-selected) {
   background: #bae0ff;
   color: #003eb3;
+}
+
+.batchItem {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--workbench-line);
+  border-inline-start: 3px solid var(--state-color);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-base);
+}
+
+.batchItemHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.testcaseMeta {
+  padding: 6px 10px;
+  border: 1px solid var(--workbench-line);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--workbench-tint);
+  overflow-wrap: anywhere;
+}
+
+.testcaseNotice {
+  border: 1px solid var(--workbench-line);
+  border-inline-start: 3px solid var(--workbench-accent);
+}
+
+.testcaseSection {
+  border-top: 1px solid var(--workbench-line);
+  padding-top: 12px;
 }

@@ -16,6 +16,7 @@ export const reviewOperation = z.enum(['relations', 'alignment'])
 export type ReviewOperation = z.infer<typeof reviewOperation>
 const alignmentInput = z.object({ modelRunId: runId, revisionId: editorId.nullable(), instruction: z.string().trim().max(3000).optional() }).strict()
 const reviewIssue = z.object({
+  category: z.literal('context').optional(), fieldPath: z.string().optional(),
   message: z.string(), requirementId: z.string().optional(), file: z.string().optional(),
   line: z.number().int().positive().optional(), blocking: z.boolean(),
 }).strict()

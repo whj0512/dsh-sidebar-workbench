@@ -4,7 +4,7 @@ import type { EditorDraft, EditorLayout } from '../../shared/model-editor.ts'
 
 export type ModelFileDraft = { draft: EditorDraft; layout: EditorLayout; hash: string; expectedLatest: string | null }
 
-export type Page = 'flow' | 'review' | 'features' | 'run' | 'modeling-run' | 'models' | 'tests' | 'graph' | 'settings' | 'artifacts'
+export type Page = 'flow' | 'review' | 'features' | 'run' | 'modeling-run' | 'models' | 'tests' | 'graph' | 'graph-run' | 'settings' | 'artifacts'
 export interface View {
   page: Page
   draft: string
@@ -14,6 +14,10 @@ export interface View {
   markdown: string
   version: string
   sameVersion: boolean
+  graphSelection?: { fingerprint: string; ids: string[] }
+  graphFeature?: string
+  graphType?: string
+  graphRun?: string
   modelingSelection?: { baselineId: string; featureIds: string[] }
   modelingFeature?: string
   modelingRun?: string

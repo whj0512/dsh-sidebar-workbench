@@ -19,6 +19,15 @@ const model: ModelSource = {
 }
 const row = { requirement_id: 'REQ-1', result: 'Stops', file: model.path, element: 'Stop', code: 'to: Stopped' }
 
+it('preserves the exact upstream field for a verified Agent issue and flags invalid issue targets', () => {
+  const issue = { category: 'context', fieldPath: 'source_location.section', requirementId: 'REQ-1', blocking: true, message: 'Wrong parent heading' }
+  const result = alignmentChanges({ changes: [], assertions: [], issues: [
+    issue, { ...issue, fieldPath: 'other' }, { ...issue, requirementId: 'unknown' },
+  ] }, [model], requirements)
+  expect(result.issues[0]).toEqual(issue)
+  expect(result.issues.slice(1).every(row => row.blocking && !row.category)).toBe(true)
+})
+
 it('accepts a unique canonical interaction but refuses to weaken or regroup an existing condition', () => {
   const environment: ModelSource = { path: 'Environment.dsl', kind: 'Environment', text: 'Environment {\nInteraction Stop_Request { Signal Stop };\n}' }
   const scenario: ModelSource = { path: 'ExternalScenarios/Stop.dsl', kind: 'ExternalScenario',

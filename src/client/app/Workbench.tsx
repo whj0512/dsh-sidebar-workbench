@@ -13,10 +13,11 @@ import { ProjectPanel } from '../features/project/ProjectPanel.tsx'
 import { ProjectSummary } from '../features/project/ProjectSummary.tsx'
 import { WorkflowOverview } from '../components/WorkflowOverview.tsx'
 import { ItemizationPanel } from '../features/project/ItemizationPanel.tsx'
+import { GraphHistory, GraphPanel } from '../features/graph/GraphPanel.tsx'
 import { ModelingPanel } from '../features/models/ModelingPanel.tsx'
 
 /** @param props - Framework-bound hooks, view state and commands. @returns Workspace-following workbench. */
-export function Workbench({ t, sessionId, tab, data, useStore, actions, project, draftChanged, listFiles, itemization, modeling, openModelSession }: WorkbenchProps): ReactNode {
+export function Workbench({ t, sessionId, tab, data, useStore, actions, project, draftChanged, listFiles, itemization, modeling, graph, openModelSession }: WorkbenchProps): ReactNode {
   const bucket = `${sessionId}:${tab.id}:${data.workspace?.workspaceId ?? 'unbound'}`
   const executionRunId = data.phase === 'ready'
     ? data.projectResult?.modelingSessions?.find(session => session.sessionId === sessionId)?.runId
@@ -172,27 +173,23 @@ export function Workbench({ t, sessionId, tab, data, useStore, actions, project,
             openSession={openModelSession}
           />
         )}
-        {view.page === 'graph' && (
-          <>
-            <h2>
-              {t('graph')}
-            </h2>
-            <p>
-              {t('graphSource')}
-            </p>
-            <div className={css.actions}>
-              {(['ttl', 'upload', 'infer', 'query'] as const).map(action => (
-                <Button
-                  key={action}
-                  className={css.secondaryButton}
-                  variant="outline"
-                  disabled
-                >
-                  {t(action)}
-                </Button>
-              ))}
-            </div>
-          </>
+        {view.page === 'run' && data.projectResult?.project && (
+          <GraphHistory
+            key={bucket}
+            t={t}
+            remote={graph}
+            openRun={graphRun => change({ page: 'graph-run', graphRun })}
+          />
+        )}
+        {(view.page === 'graph' || view.page === 'graph-run') && (
+          <GraphPanel
+            key={bucket}
+            t={t}
+            view={view}
+            change={change}
+            remote={graph}
+            openFile={openMaterial}
+          />
         )}
       </div>
     </section>

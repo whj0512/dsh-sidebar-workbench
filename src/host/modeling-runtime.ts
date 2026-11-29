@@ -440,7 +440,7 @@ export class DshModelingRuntime implements ModelingRuntime {
                   context.apply
                     ? '按原文修复本轮候选 DSL，包括修改已有条件、状态动作和交互。before 逐字复制当前文件的唯一片段，after 填修复内容，删除片段可填空字符串。同一文件的补丁依次生效。定位失败时重新读取，补足上下文。下一轮从已保存的候选继续修复语法和覆盖问题。'
                     : '仅对有原文唯一依据的最小修正提出补丁。before/after 填完整片段，before 在单个文件中必须唯一。保留已有行为、条件和结果，不能通过删除、弱化或给空实现加注释来通过。',
-                  '输出 JSON 对象：changes[{file,requirementId,quote,before,after}]；issues[{message,requirementId?,file?,line?,blocking}]；assertions[{requirement_id,result,file,element,code}]。file 一律相对于功能 DSL 目录。quote 必须逐字摘录该需求的原文。',
+                  '输出 JSON 对象：changes[{file,requirementId,quote,before,after}]；issues[{message,requirementId?,file?,line?,blocking,category?,fieldPath?}]；assertions[{requirement_id,result,file,element,code}]。需求解析错误按每条需求分别填写 category="context"、requirementId、具体字段 fieldPath（例如 source_location.section）及诊断原文 message。执行故障、DSL 或覆盖问题省略 category 和 fieldPath。file 一律相对于功能 DSL 目录。quote 必须逐字摘录该需求的原文。',
                   '优先提供有变更或有缺口的结果断言。Host 会复核并保留仍有效的旧断言。result 为 expected_results 中的逐字文本，code 为带该需求标注的声明内的可观察行为代码。只有交互名、声明或注释时不写断言。',
                 ].join('\n'),
             context.apply ? '本轮使用 workbench_repair_files 提交上述 JSON 为 revision 字符串，将修订实际写入本轮候选文件，再读回核对。未解决项写入 issues。' : `只写 ${reviewOutput}，不直接修改任何 DSL。`,

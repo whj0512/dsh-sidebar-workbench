@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest'
 import { reviewRelations } from '../src/host/modeling-review.ts'
-import { contextIssues, localRepair } from '../src/host/modeling-local-repair.ts'
+import { contextIssues, localRepair, repairTargets } from '../src/host/modeling-local-repair.ts'
+import { needsModelingRestart } from '../src/shared/alignment-diagnostics.ts'
 import { checkedDelta, externalIdentityDifferences, registeredDelta, relationDeltaSchema, relationSeedSchema } from '../src/host/modeling-relations.ts'
 import type { Requirements } from '../src/host/modeling-validation.ts'
 
@@ -15,6 +16,22 @@ const req: Requirements = { schema_version: '1.0', feature_id: 'drive', run_id: 
   source: { path: 'drive.md', sha256: 's' }, requirements: [row('first', 'Brake', 2), row('second', 'Brake', 4),
     row('page', '<td>页码</td><td colspan="2">3/26</td>', 5)] }
 const diagnostics = (...errors: string[]) => [{ message: 'Context parsing needs review: ' + JSON.stringify({ errors }), blocking: true }]
+
+it('resolves historical Context callbacks against the bound rows, including abbreviated ID ranges', () => {
+  const ids = ['REQ_UserReq002_525_01', 'REQ_UserReq002_525_02', 'REQ_UserReq002_525_03']
+  const snapshot = { ...req, requirements: req.requirements.map((r, i) => ({ ...r, requirement_id: ids[i]! })) }
+  const range = { blocking: true, category: 'validation', requirementId: ids[0],
+    message: '上游 requirements.json 将 REQ_UserReq002_525_01~525_03 的 source_location.section 填错，需回调 requirement_context_parse 修复。' }
+  const indexed = { ...range, requirementId: ids[1], message: 'requirements[1].source_location.section 不一致；需 Context 回调修正。' }
+  expect([...repairTargets([range], snapshot).keys()]).toEqual(ids)
+  expect([...repairTargets([indexed], snapshot).keys()]).toEqual([ids[1]])
+  expect(() => repairTargets([{ ...indexed, requirementId: ids[2] }], snapshot)).toThrow('Cannot uniquely map')
+  expect(() => repairTargets([range], { ...snapshot, requirements: snapshot.requirements.slice(0, 2) })).toThrow('Cannot uniquely map')
+  for (const negative of [{ ...range, blocking: false }, { ...range, category: 'execution' },
+    { ...range, message: 'requirements[1].source_text 已校验，Context 无需回调' },
+    { ...range, message: 'Unverified DSL location or assertion' }]) expect(needsModelingRestart([negative])).toBe(false)
+  expect(needsModelingRestart([{ category: 'dsl', blocking: true, message: 'Invalid DSL' }, indexed])).toBe(true)
+})
 
 it('repairs only anchored locations including repeated quotes and PDF table spans', async () => {
   const propose = vi.fn()

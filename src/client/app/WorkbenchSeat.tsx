@@ -6,8 +6,8 @@ export const workbenchChildren = { 'sidebar.right.pane.tab.workbench': { kind: '
 export type WorkbenchSeatProps = WorkbenchSeatRuntime & PropsRenderSlots<'sidebar.right.pane.tab.workbench'>
 
 /** @param props - Native Session facts and authorized content renderer. @returns Workbench content under its root-scoped store. */
-export function WorkbenchSeat({ sessionId, useTabInfo, useWorkbench, renderSlot, draftChanged, project, listFiles, itemization, modeling, openModelSession }: WorkbenchSeatProps) {
+export function WorkbenchSeat({ sessionId, useTabInfo, useWorkbench, renderSlot, draftChanged, project, listFiles, itemization, modeling, graph, openModelSession }: WorkbenchSeatProps) {
   const { tab } = useTabInfo()
   const data = useWorkbench(snapshot => snapshot)
-  return renderSlot('sidebar.right.pane.tab.workbench', { sessionId, tab, data, draftChanged, project, listFiles, itemization, modeling, openModelSession })
+  return renderSlot('sidebar.right.pane.tab.workbench', { sessionId, tab, data, draftChanged, project, listFiles, itemization, modeling, graph, openModelSession })
 }

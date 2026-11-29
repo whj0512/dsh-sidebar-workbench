@@ -11,7 +11,7 @@ export const durableRunSchema = z.object({
   state: z.enum(['queued', 'running', 'waiting-user', 'blocked', 'cancelling', 'succeeded', 'failed', 'cancelled', 'interrupted', 'unknown']),
   validation: z.enum(['not-checked', 'passed', 'failed', 'not-applicable']),
   review: z.enum(['not-required', 'pending', 'accepted', 'rejected']), freshness: z.enum(['current', 'stale', 'unknown']),
-  committed: z.boolean(), artifacts: z.array(z.string()),
+  committed: z.boolean(), artifacts: z.array(z.string()), receiptSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 }).strict()
 export type DurableRun = z.infer<typeof durableRunSchema>
 export interface RunRepository {
@@ -63,7 +63,7 @@ export class RunService {
     })
   }
   /** @param id - Run identity. @param sequence - Observed sequence. @param next - Adapter-confirmed state. @returns Committed update, or unchanged record for a late update. */
-  update(id: string, sequence: number, next: Pick<DurableRun, 'state' | 'validation' | 'committed' | 'artifacts'>): Promise<DurableRun> {
+  update(id: string, sequence: number, next: Pick<DurableRun, 'state' | 'validation' | 'committed' | 'artifacts' | 'receiptSha256'>): Promise<DurableRun> {
     if (this.stopped) return Promise.reject(new Error('Run service closed'))
     return this.serial(async () => {
       const run = this.records.list().find(r => r.id === id)
@@ -80,7 +80,7 @@ export class RunService {
   }
   /** @param projectId - Project identity. @returns Unsettled records that prohibit reassociation. */
   unsettled(projectId: string): readonly DurableRun[] {
-    return this.records.list().filter(r => r.projectId === projectId && !['succeeded', 'failed', 'cancelled'].includes(r.state))
+    return this.records.list().filter(r => r.projectId === projectId && !['succeeded', 'failed', 'cancelled'].includes(r.state) && !(r.operation === 'ttl' && r.state === 'interrupted'))
   }
   /** @returns Recovery settlement; never restarts or resubmits a previously accepted operation. */
   recover(): Promise<void> {
