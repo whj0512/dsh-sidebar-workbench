@@ -25,6 +25,7 @@ import { batchRecordSchema } from './shared/testcase-api.ts'
 
 import { graphCommandSchema, type GraphCommand, type GraphResult } from './shared/graph-api.ts'
 import { GraphService } from './host/graph-service.ts'
+import { GraphDb, graphDbConfigSchema, graphDbTargetsSchema } from './host/graph-db.ts'
 import { createGraphRuntime } from './host/graph-runtime.ts'
 
 export const inject = ['workspaceRegistry', 'storageDomain', 'typert', 'remoteAccess']
@@ -75,9 +76,11 @@ class WorkbenchProjects extends TypertRemoteService {
 /** @param ctx - Host services; all contributions and storage handles belong to this fiber. @param config - Optional validated material and directory scan limits. */
 export async function apply(ctx: Context, config?: unknown): Promise<void> {
   const options = z.object({ maxMaterialBytes: z.number().optional(), maxDocumentXmlBytes: z.number().optional(), maxProjectScanEntries: z.number().optional(),
+    graphDb: graphDbConfigSchema.optional(),
+    graphDbTargets: graphDbTargetsSchema.optional(),
     itemization: itemizationConfigSchema.optional(), modelEditor: z.object({ converterBaseUrl: converterUrlSchema.default(defaultConverterUrl), languageServiceUrls: languageServiceUrlsSchema.optional() }).strict().optional(),
   }).strict().parse(config ?? {})
-  const { itemization: executionOptions, modelEditor, ...resourceOptions } = options
+  const { itemization: executionOptions, modelEditor, graphDb, graphDbTargets, ...resourceOptions } = options
   const limits = resolveProjectConfig(resourceOptions), execution = executionOptions ?? itemizationConfigSchema.parse({})
   const domain = await ctx.storageDomain.open({ name: 'sidebar_workbench', version: 1, tables: { bindings: { valueSchema: bindingSchema }, runs: { valueSchema: durableRunSchema },
     itemizations: { valueSchema: itemizationRunSchema }, modeling: { valueSchema: modelingRunSchema }, modeling_batches: { valueSchema: batchRecordSchema } } })
@@ -92,7 +95,7 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
     const ws = ctx.workspaceRegistry.list().find(w => w.id === binding.workspaceId)
     if (!ws || !current || current.status !== 'active' || current.revision !== binding.revision || current.projectId !== binding.projectId || ws.path !== binding.root) throw new ProjectError('identity')
     await confined(ws.path, '.workbench/project.json')
-  }, operation => operation === 'ttl' && !!graphs?.available)
+  }, operation => operation === 'ttl' && !!graphs?.available || operation === 'upload' && !!graphs?.uploadAvailable)
   ctx.effect(() => () => runs.close(), 'workbench: run lifetime')
   await runs.recover()
   let itemizations: ItemizationService | undefined
@@ -104,6 +107,15 @@ export async function apply(ctx: Context, config?: unknown): Promise<void> {
   ctx.effect(() => () => projects.close(), 'workbench: project lifetime')
   const graphService = graphs = new GraphService(projects, runRepository, runs, commits, limits.maxMaterialBytes,
     execution.modelingStageTimeoutMs, error => ctx.logger.warn(`Workbench graph: ${error instanceof Error ? error.message : 'unknown failure'}`))
+  const resolveGraphCredential = async (ref: string) => {
+    const credentials = ctx.get('credentials') as { resolve(ref: string): Promise<{ value: string } | undefined> } | undefined
+    return (await credentials?.resolve(ref))?.value
+  }
+  const graphTargets = graphDbTargets?.length ? graphDbTargets
+    : graphDb ? [{ ...graphDb, id: 'legacy', label: graphDb.repository }] : []
+  if (graphTargets.length) graphService.enableUpload(graphTargets.map(({ id, label, ...target }) => ({
+    id, label, db: new GraphDb(target, execution.pythonExecutable, limits.maxMaterialBytes, resolveGraphCredential),
+  })), id => ctx.workspaceRegistry.list().find(workspace => workspace.id === id)?.title)
   await graphService.recover()
   ctx.effect(() => () => graphService.close(), 'workbench: graph lifetime')
   ctx.inject(['agents', 'agentPresets', 'skills'], child => {

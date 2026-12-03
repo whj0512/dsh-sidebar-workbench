@@ -25,7 +25,7 @@ const relation = z.object({
   subtype: z.string().nullish(), is_inferred: z.boolean().optional(), evidence: z.array(z.unknown()).optional(),
 })
 export class GraphProblem extends Error {
-  constructor(readonly code: 'unbound' | 'missing' | 'changed' | 'busy' | 'invalid' | 'unavailable', message: string = code) { super(message) }
+  constructor(readonly code: 'unbound' | 'missing' | 'changed' | 'busy' | 'invalid' | 'unavailable' | 'permission', message: string = code) { super(message) }
 }
 
 export async function graphBinding(projects: ProjectService, request: { sessionId: string; workspaceId: string }) {

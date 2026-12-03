@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { ProjectBinding } from '../shared/project.ts'
+import { uploadEvidenceSchema } from '../shared/graph-api.ts'
 
 export const durableRunSchema = z.object({
   schema: z.literal(1), id: z.string().uuid(), requestKey: z.string(), workspaceId: z.string(), projectId: z.string().uuid(),
@@ -12,6 +13,7 @@ export const durableRunSchema = z.object({
   validation: z.enum(['not-checked', 'passed', 'failed', 'not-applicable']),
   review: z.enum(['not-required', 'pending', 'accepted', 'rejected']), freshness: z.enum(['current', 'stale', 'unknown']),
   committed: z.boolean(), artifacts: z.array(z.string()), receiptSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  upload: uploadEvidenceSchema.optional(),
 }).strict()
 export type DurableRun = z.infer<typeof durableRunSchema>
 export interface RunRepository {
@@ -25,6 +27,7 @@ export interface RunAdmission {
   readonly fingerprint: string
   readonly operation: DurableRun['operation']
   readonly scope: readonly string[]
+  readonly upload?: DurableRun['upload']
 }
 
 /** Serial persistence owner. Adapters must recheck the binding before every stage and pass verified outputs on settlement. */
@@ -58,12 +61,13 @@ export class RunService {
         projectId: request.binding.projectId, bindingRevision: request.binding.revision, root: request.binding.root,
         output: `workbench-runs/${id}`, inputVersion: request.inputVersion, fingerprint: request.fingerprint,
         operation: request.operation, scope: [...request.scope], attempt: 1, sequence: 1, state: 'queued', validation: 'not-checked',
-        review: request.operation === 'itemize' || request.operation === 'update' ? 'pending' : 'not-required', freshness: 'current', committed: false, artifacts: [] }
+        review: request.operation === 'itemize' || request.operation === 'update' ? 'pending' : 'not-required', freshness: 'current', committed: false, artifacts: [],
+        ...(request.upload ? { upload: request.upload } : {}) }
       await this.records.put(run); return run
     })
   }
   /** @param id - Run identity. @param sequence - Observed sequence. @param next - Adapter-confirmed state. @returns Committed update, or unchanged record for a late update. */
-  update(id: string, sequence: number, next: Pick<DurableRun, 'state' | 'validation' | 'committed' | 'artifacts' | 'receiptSha256'>): Promise<DurableRun> {
+  update(id: string, sequence: number, next: Pick<DurableRun, 'state' | 'validation' | 'committed' | 'artifacts' | 'receiptSha256' | 'upload'>): Promise<DurableRun> {
     if (this.stopped) return Promise.reject(new Error('Run service closed'))
     return this.serial(async () => {
       const run = this.records.list().find(r => r.id === id)
@@ -86,7 +90,9 @@ export class RunService {
   recover(): Promise<void> {
     return this.serial(async () => {
       for (const run of this.records.list()) if (['running', 'queued', 'cancelling'].includes(run.state)) {
-        await this.records.put({ ...run, sequence: run.sequence + 1, state: run.committed || run.operation === 'upload' ? 'unknown' : 'interrupted' })
+        const state = run.operation === 'upload' && run.upload && !run.upload.dispatchedAt && !run.upload.creation
+          ? 'cancelled' : run.committed || run.operation === 'upload' ? 'unknown' : 'interrupted'
+        await this.records.put({ ...run, sequence: run.sequence + 1, state })
       }
     })
   }

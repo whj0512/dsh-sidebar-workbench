@@ -6,6 +6,7 @@ import type { ModelCommitQueue } from './modeling-service.ts'
 import type { ProjectService } from './project-service.ts'
 import type { DurableRun, RunRepository, RunService } from './run-service.ts'
 import { confined } from './project-service.ts'
+import { GraphUpload, uploadView, type UploadService } from './graph-upload.ts'
 
 type Input = Awaited<ReturnType<typeof graphInput>>
 type ModelInput = NonNullable<Input['included'][number]['input']>
@@ -25,6 +26,7 @@ const detail = (error: unknown) => (error instanceof Error ? error.message : Str
 
 export class GraphService {
   private runtime?: GraphRuntime
+  private upload?: GraphUpload
   private stopped = false
   private readonly jobs = new Map<string, { controller: AbortController; task: Promise<void> }>()
 
@@ -33,6 +35,29 @@ export class GraphService {
     private readonly limit: number, private readonly timeout: number, private readonly warn: (error: unknown) => void) {}
 
   get available() { return !!this.runtime && !this.stopped }
+  get uploadAvailable() { return !!this.upload && !this.stopped }
+  enableUpload(services: readonly UploadService[], workspaceTitle: (id: string) => string | undefined) {
+    this.upload = new GraphUpload(services, this.records, this.runs, this.commits, async request => {
+      const { binding } = await graphBinding(this.projects, request)
+      const title = workspaceTitle(binding.workspaceId)
+      if (title === undefined) throw new GraphProblem('unbound')
+      return { binding, title }
+    }, async (binding, runId, currentRequest) => {
+      const run = this.recordsFor(binding.projectId).find(row => row.id === runId && belongsToGraph(row, binding))
+      if (!run || run.state !== 'succeeded' || run.validation !== 'passed') throw new GraphProblem('invalid')
+      const { manifest, report, ttl } = await this.receipt(run)
+      if (currentRequest) {
+        const scope = await graphBinding(this.projects, currentRequest)
+        if (!belongsToGraph(run, scope.binding)) throw new GraphProblem('changed')
+        const input = await graphInput(scope, this.limit, run.scope)
+        if (input.preview.fingerprint !== run.fingerprint || manifest.publication !== input.preview.publication || !report.triples) {
+          throw new GraphProblem('changed', 'Generate a current, verified ABox before uploading')
+        }
+      }
+      return { ttl, sourceRunId: run.id, baselineId: manifest.baselineId, publication: manifest.publication, triples: report.triples,
+        featureIds: manifest.features.map(feature => feature.id) }
+    }, this.limit, this.warn)
+  }
   setRuntime(runtime: GraphRuntime) { this.runtime = runtime }
   detachRuntime(runtime: GraphRuntime) {
     if (this.runtime !== runtime) return
@@ -77,13 +102,19 @@ export class GraphService {
 
   async execute(request: GraphCommand): Promise<GraphResult> {
     try {
+      if (request.action === 'upload-repositories' || request.action === 'upload-preview' || request.action === 'upload-confirm' || request.action === 'upload-check') {
+        if (!this.uploadAvailable || !this.upload) throw new GraphProblem('unavailable')
+        return await this.upload.execute(request)
+      }
       const scope = await graphBinding(this.projects, request)
       const { binding } = scope
       const records = () => this.recordsFor(binding.projectId).filter(run => belongsToGraph(run, binding))
-      if (request.action === 'history') return { ok: true, runs: records().map(visibleRun) }
+      const uploads = () => this.records.list().filter(run => run.operation === 'upload' && run.upload && belongsToGraph(run, binding)).reverse()
+      const history = () => [...uploads().map(uploadView), ...records().map(visibleRun)]
+      if (request.action === 'history') return { ok: true, uploadServices: this.upload?.choices, runs: history() }
       if (request.action === 'inspect' || request.action === 'preview') {
         const input = await graphInput(scope, this.limit, request.action === 'preview' ? request.featureIds : undefined)
-        return { ok: true, available: this.available, preview: input.preview, runs: records().map(visibleRun) }
+        return { ok: true, available: this.available, uploadServices: this.upload?.choices, preview: input.preview, runs: history() }
       }
       if (request.action === 'start') {
         return await this.commits.run(binding.projectId, async () => {
@@ -108,6 +139,12 @@ export class GraphService {
           this.jobs.set(run.id, { controller, task })
           return { ok: true, acceptedRunId: run.id }
         })
+      }
+      const upload = uploads().find(item => item.id === request.runId)
+      if (upload) {
+        if (request.action === 'detail') return { ok: true, run: uploadView(upload) }
+        if (request.action === 'cancel' && this.upload) return this.upload.cancel(upload)
+        throw new GraphProblem('invalid')
       }
       const run = records().find(item => item.id === request.runId)
       if (!run) throw new GraphProblem('missing')
@@ -211,6 +248,7 @@ export class GraphService {
 
   async close() {
     this.stopped = true
+    await this.upload?.close()
     const jobs = [...this.jobs.values()]
     for (const { controller } of jobs) controller.abort(new Error('Graph service closed'))
     await Promise.allSettled(jobs.map(job => job.task))

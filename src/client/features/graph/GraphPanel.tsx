@@ -5,6 +5,7 @@ import type { GraphAction, GraphFeature, GraphPreview, GraphRelation, GraphResul
 import type { View } from '../../state/view-store.ts'
 import type { GraphTone } from './graph-issue-format.ts'
 import { GraphIssuesSection } from './GraphIssuesSection.tsx'
+import { UploadConfirmation, UploadReceipt, UploadTargetPicker, uploadStatus } from './UploadPanel.tsx'
 import ui from './GraphPanel.module.css'
 
 type T = TranslateNS<'sidebarWorkbench'>
@@ -60,7 +61,7 @@ export function GraphHistory({ t, remote, openRun }: { t: T; remote?: Remote; op
             variant="outline"
             onClick={() => openRun(run.id)}
           >
-            {`${run.id.slice(0, 8)} · ${t(`graphState_${run.state}`)}`}
+            {run.upload ? run.upload.repository + ' · ' + t(uploadStatus(run)) : `${run.id.slice(0, 8)} · ${t(`graphState_${run.state}`)}`}
           </Button>
         ))}
       </div>
@@ -410,6 +411,8 @@ export function GraphPanel({ t, view, change, remote, openFile }: { t: T; view: 
   const [result, setResult] = useState<GraphResult>()
   const [detail, setDetail] = useState<GraphResult>()
   const [confirmation, setConfirmation] = useState<{ data: GraphPreview; requestKey: string }>()
+  const [uploadPreview, setUploadPreview] = useState<GraphResult['uploadPreview']>()
+  const [uploadCatalog, setUploadCatalog] = useState<GraphResult['uploadCatalog']>()
   const [busy, setBusy] = useState(false)
   const [reload, setReload] = useState(0)
   const detailsOnly = view.page === 'graph-run'
@@ -455,6 +458,23 @@ export function GraphPanel({ t, view, change, remote, openFile }: { t: T; view: 
     try {
       const next = await remote(action)
       setResult(next)
+      if (action.action === 'upload-repositories') {
+        setUploadPreview(undefined)
+        setUploadCatalog(next.uploadCatalog)
+      }
+      if (action.action === 'upload-preview') {
+        setUploadPreview(next.uploadPreview)
+        if (next.problem === 'changed') {
+          const catalog = await remote({ action: 'upload-repositories', serviceId: action.serviceId })
+          setUploadCatalog(catalog.uploadCatalog)
+        }
+      }
+      if (action.action === 'upload-confirm') {
+        setUploadPreview(undefined)
+        if (next.acceptedRunId) change({ graphRun: next.acceptedRunId })
+        setReload(value => value + 1)
+      }
+      if (action.action === 'upload-check') setReload(value => value + 1)
       if (action.action === 'preview' && next.ok && next.preview) setConfirmation({ data: next.preview, requestKey: crypto.randomUUID() })
       if (action.action === 'start') {
         if (next.ok && next.acceptedRunId) {
@@ -497,6 +517,8 @@ export function GraphPanel({ t, view, change, remote, openFile }: { t: T; view: 
             variant="outline"
             onClick={() => {
               setConfirmation(undefined)
+              setUploadPreview(undefined)
+              setUploadCatalog(undefined)
               setReload(value => value + 1)
             }}
           >
@@ -693,27 +715,69 @@ export function GraphPanel({ t, view, change, remote, openFile }: { t: T; view: 
               className={ui.select}
               aria-label={t('graphRuns')}
               value={runId}
-              onChange={event => change({ graphRun: event.target.value })}
+              onChange={event => {
+                setUploadPreview(undefined)
+                setUploadCatalog(undefined)
+                change({ graphRun: event.target.value })
+              }}
             >
               {runs.map(run => (
                 <option
                   key={run.id}
                   value={run.id}
                 >
-                  {`${run.id.slice(0, 8)} · ${t(`graphState_${run.state}`)}`}
+                  {run.upload ? run.upload.repository + ' · ' + t(uploadStatus(run)) : `${run.id.slice(0, 8)} · ${t(`graphState_${run.state}`)}`}
                 </option>
               ))}
             </select>
           </label>
         </div>
       )}
-      <RunResult
-        t={t}
-        result={detail?.run && detail.run.id !== runId ? undefined : detail}
-        busy={busy}
-        send={action => void send(action)}
-        openFile={openFile}
-      />
+      {detail?.run?.id === runId && detail?.run?.upload ? (
+        <UploadReceipt
+          t={t}
+          run={detail.run}
+          busy={busy}
+          send={action => void send(action)}
+          reselect={sourceRunId => {
+            setUploadCatalog(undefined)
+            change({ graphRun: sourceRunId })
+          }}
+        />
+      ) : (
+        <RunResult
+          t={t}
+          result={detail?.run && detail.run.id !== runId ? undefined : detail}
+          busy={busy}
+          send={action => void send(action)}
+          openFile={openFile}
+        />
+      )}
+      {detail?.run?.id === runId && detail?.run?.current && detail.manifest && (
+        <UploadTargetPicker
+          key={detail.manifest.runId}
+          t={t}
+          runId={detail.manifest.runId}
+          services={inspection?.uploadServices ?? []}
+          catalog={uploadCatalog}
+          busy={busy}
+          send={action => void send(action)}
+          reset={() => {
+            setUploadPreview(undefined)
+            setResult(undefined)
+          }}
+        />
+      )}
+      {uploadPreview?.sourceRunId === runId && uploadPreview && (
+        <UploadConfirmation
+          key={uploadPreview.confirmation}
+          t={t}
+          preview={uploadPreview}
+          busy={busy}
+          send={action => void send(action)}
+          cancel={() => setUploadPreview(undefined)}
+        />
+      )}
     </section>
   )
 }

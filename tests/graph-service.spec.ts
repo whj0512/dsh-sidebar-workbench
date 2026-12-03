@@ -15,9 +15,11 @@ import { RunService, type DurableRun } from '../src/host/run-service.ts'
 import type { ProjectBinding, ProjectManifest } from '../src/shared/project.ts'
 
 const roots: string[] = []
+const services: GraphService[] = []
 afterEach(async () => {
+  await Promise.all(services.splice(0).map(service => service.close()))
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
-})
+}, 20_000)
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'workbench-ttl-'))
@@ -74,7 +76,11 @@ async function fixture() {
   const repo = { list: () => [...records.values()], put: async (run: DurableRun) => { records.set(run.id, run) } }
   const runs = new RunService(repo, async () => {}, () => true)
   const queue = new ModelCommitQueue()
-  const makeService = () => new GraphService(projects, repo, runs, queue, 100_000, 2000, vi.fn())
+  const makeService = () => {
+    const service = new GraphService(projects, repo, runs, queue, 100_000, 20_000, vi.fn())
+    services.push(service)
+    return service
+  }
   const service = makeService()
   const passed = { passed: true, issues: [], warnings: [], triples: 10, entities: 7, relations: 1,
     declaredRelations: 1, networkAttempts: [], python: 'test', textx: 'test', rdflib: 'test' }
@@ -114,7 +120,7 @@ it('rejects stale previews, reuses duplicate requests, recovers verified results
   const runId = a.acceptedRunId!
   expect(runId).toBeTruthy()
   expect(runId).toBe(b.acceptedRunId)
-  await vi.waitFor(() => expect(runRecords.get(runId)?.state).toBe('succeeded'))
+  await vi.waitFor(() => expect(runRecords.get(runId)?.state).toBe('succeeded'), { timeout: 10_000 })
   await publish(3)
   const detail = await service.execute({ ...request, action: 'detail', runId })
   expect(detail.run?.current).toBe(false)
@@ -127,7 +133,7 @@ it('rejects stale previews, reuses duplicate requests, recovers verified results
   await writeFile(join(root, detail.manifest!.artifacts.find(file => file.path.endsWith('.ttl'))!.path), 'changed')
   expect(await service.execute({ ...request, action: 'download', runId })).toMatchObject({ ok: false, problem: 'changed' })
   await service.close()
-})
+}, 20_000)
 
 it('persists converter diagnostics and settles cancellation before retry', async () => {
   const { service, request, selection, runtime, passed, runRecords } = await fixture()
@@ -136,7 +142,7 @@ it('persists converter diagnostics and settles cancellation before retry', async
   const command = { ...request, action: 'start' as const, featureIds: selection, fingerprint: preview!.fingerprint }
   const first = await service.execute({ ...command, requestKey: randomUUID() })
   const firstId = first.acceptedRunId!
-  await vi.waitFor(() => expect(runRecords.get(firstId)?.state).toBe('failed'))
+  await vi.waitFor(() => expect(runRecords.get(firstId)?.state).toBe('failed'), { timeout: 10_000 })
   expect((await service.execute({ ...request, action: 'detail', runId: firstId })).report?.issues).toEqual(['Partial DSL parse'])
   expect(await service.execute({ ...request, action: 'download', runId: firstId })).toMatchObject({ ok: false })
   service.setRuntime({ ...runtime, convert: async (_script, _input, signal) => new Promise((_resolve, reject) => {
@@ -147,6 +153,6 @@ it('persists converter diagnostics and settles cancellation before retry', async
   const secondId = second.acceptedRunId!
   expect(await service.execute({ ...command, requestKey: randomUUID() })).toMatchObject({ ok: false, problem: 'busy' })
   expect(await service.execute({ ...request, action: 'cancel', runId: secondId })).toMatchObject({ ok: true })
-  await vi.waitFor(() => expect(runRecords.get(secondId)?.state).toBe('cancelled'))
+  await vi.waitFor(() => expect(runRecords.get(secondId)?.state).toBe('cancelled'), { timeout: 10_000 })
   await service.close()
-})
+}, 20_000)

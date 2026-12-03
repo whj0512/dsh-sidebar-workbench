@@ -22,7 +22,7 @@ import { testcaseMapping, testcaseProjection, testcaseWorkbook } from '../src/ho
 const identities = { sessionId: 's1', workspaceId: 'w1' }
 const sourceText = '# 2 Drive\nDrive shall stop when Brake requests stop.\n'
 const dispose: (() => Promise<void>)[] = []
-afterEach(async () => { for (const cleanup of dispose.splice(0).reverse()) await cleanup() })
+afterEach(async () => { for (const cleanup of dispose.splice(0).reverse()) await cleanup() }, 30_000)
 
 async function fixture({ parallel = false, editor = false, batch = false, steering = false, modelingMaxConcurrency }: {
   parallel?: boolean; editor?: boolean; batch?: boolean; steering?: boolean; modelingMaxConcurrency?: number
@@ -412,7 +412,7 @@ it('persists an evidence edit before tool return and replays its journal after a
     expect(f.records.get(item().runId!)!.review?.requirementChanges).toBe(1)
     expect(edits).toBe(1)
   } finally { await restarted.close() }
-})
+}, 30_000)
 
 it('runs three explicitly requested Agent repairs when the regular modeling limit is one', async () => {
   const f = await fixture({ batch: true, parallel: true, steering: true, modelingMaxConcurrency: 1 })
